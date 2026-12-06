@@ -1,6 +1,6 @@
 {
   "name": "fileworkspace",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "private": true,
   "scripts": {
     "dev": "next dev --webpack",
@@ -15,7 +15,8 @@
     "predev:diagnostic": "node scripts/prepare-assets.cjs",
     "prebuild": "node scripts/prepare-assets.cjs",
     "test:tools": "node tests/tools.test.cjs",
-    "predev:turbo": "node scripts/prepare-assets.cjs"
+    "predev:turbo": "node scripts/prepare-assets.cjs",
+    "test:inspector": "node tests/inspector.test.cjs"
   },
   "dependencies": {
     "jszip": "3.10.1",

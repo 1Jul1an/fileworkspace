@@ -82,7 +82,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="app-frame" data-workspace-version="2.3.0">
+    <div className="app-frame" data-workspace-version="2.3.1">
       <aside className="app-sidebar">
         <a className="sidebar-brand" href="/" aria-label="FileWorkspace home">
           <span className="brand-mark"><Icon name="files" /></span>
@@ -112,7 +112,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <span>{theme === "light" ? "Dark appearance" : "Light appearance"}</span>
           <kbd>{theme === "light" ? "D" : "L"}</kbd>
         </button>
-        <div className="sidebar-footer">FileWorkspace <span>·</span> v2.3.0</div>
+        <div className="sidebar-footer">FileWorkspace <span>·</span> v2.3.1</div>
       </aside>
 
       <div className="app-main">{children}</div>

@@ -1,8 +1,12 @@
 # FileWorkspace
 
-**Version 2.3.0**
+**Version 2.3.1**
 
 A local-first document workspace built with Next.js. File processing runs in the browser; documents are not uploaded to a backend.
+
+## v2.3.1 build fix
+
+The File Inspector reads PDF XMP via `Metadata.getRaw()` (raw XML) instead of the removed `getAll()` method in PDF.js 5.6.205. Missing XMP is reported as `null`. No dependency changes. Run `npm run test:inspector` for a mocked API regression test; run `npm run build` with dependencies installed for the production type check.
 
 ## Tools
 
@@ -143,7 +147,7 @@ npm install
 npm run dev:diagnostic
 ```
 
-Open `http://localhost:3210/`. The sidebar should report v2.3.0. In a separate terminal run `$env:BASE_URL = "http://localhost:3210"` (PowerShell) and `npm run test:routes`. `npm run test:dispatcher` checks screen selection and entry wiring without starting Next.js. The original cause of the wrong screen has not been reproduced; this change removes the route-specific screen selection as a possible source of mismatch. A live Next.js/browser test is still required.
+Open `http://localhost:3210/`. The sidebar should report v2.3.1. In a separate terminal run `$env:BASE_URL = "http://localhost:3210"` (PowerShell) and `npm run test:routes`. `npm run test:dispatcher` checks screen selection and entry wiring without starting Next.js. The original cause of the wrong screen has not been reproduced; this change removes the route-specific screen selection as a possible source of mismatch. A live Next.js/browser test is still required.
 
 ### Check routing
 
