@@ -51,3 +51,5 @@ temp/
 *.zip
 !public/**/*.pdf
 *.mjs
+
+/public/ocr/

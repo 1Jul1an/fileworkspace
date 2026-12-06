@@ -1,24 +1,41 @@
 {
-  "name": "nextjs-pdf-zip-merger",
-  "version": "1.0.0",
+  "name": "fileworkspace",
+  "version": "2.3.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev --webpack",
     "build": "next build",
-    "start": "next start"
+    "test:merge": "node tests/merge-text.test.cjs",
+    "dev:turbo": "next dev --turbopack",
+    "test:routes": "node tests/routes.test.cjs",
+    "dev:diagnostic": "next dev --webpack --port 3210",
+    "test:dispatcher": "node tests/dispatcher.test.cjs",
+    "postinstall": "node scripts/prepare-assets.cjs",
+    "predev": "node scripts/prepare-assets.cjs",
+    "predev:diagnostic": "node scripts/prepare-assets.cjs",
+    "prebuild": "node scripts/prepare-assets.cjs",
+    "test:tools": "node tests/tools.test.cjs",
+    "predev:turbo": "node scripts/prepare-assets.cjs"
   },
   "dependencies": {
-    "jszip": "latest",
-    "next": "latest",
-    "pdf-lib": "latest",
-    "pdfjs-dist": "^5.6.205",
-    "react": "latest",
-    "react-dom": "latest"
+    "jszip": "3.10.1",
+    "next": "16.2.4",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "5.6.205",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "exceljs": "4.4.0",
+    "yaml": "2.8.2",
+    "diff": "8.0.2",
+    "hash-wasm": "4.12.0",
+    "tesseract.js": "6.0.1",
+    "tesseract.js-core": "6.0.0",
+    "exifr": "7.1.3"
   },
   "devDependencies": {
-    "@types/node": "latest",
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
-    "typescript": "latest"
+    "@types/node": "25.6.0",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "typescript": "6.0.3"
   }
 }
