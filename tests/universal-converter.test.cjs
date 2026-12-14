@@ -1,0 +1,38 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+const Module = require('node:module');
+const root = path.resolve(__dirname, '..');
+function load(relative, stubs = {}) {
+  const filename = path.join(root, relative);
+  const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText;
+  const mod = new Module(filename, module);
+  mod.filename = filename;
+  mod.paths = module.paths;
+  mod.require = name => name in stubs ? stubs[name] : require(name);
+  mod._compile(compiled, filename);
+  return mod.exports;
+}
+const text = load('app/lib/merge-text.ts');
+const converter = load('app/lib/universal-converter.ts', { './merge-text': text });
+assert.equal(converter.getInputFormat('book.PDF'), 'pdf');
+assert.equal(converter.getInputFormat('book.markdown'), 'markdown');
+assert.equal(converter.getInputFormat('scan', 'application/pdf'), 'pdf');
+assert.equal(converter.isSupportedInput('report.docx'), true);
+assert.equal(converter.isSupportedInput('old.doc'), false);
+assert.equal(converter.isStructuredDataInput('data.XLSX'), true);
+assert.equal(converter.isStructuredDataInput('book.pdf'), false);
+assert.deepEqual(converter.getAvailableOutputFormats(['book.pdf']), converter.DOCUMENT_OUTPUT_FORMATS);
+assert.deepEqual(converter.getAvailableOutputFormats(['data.csv', 'sheet.xlsx']), converter.DATA_OUTPUT_FORMATS);
+assert.deepEqual(converter.getAvailableOutputFormats(['table.md'], ['table.md']), converter.DATA_OUTPUT_FORMATS);
+assert.deepEqual(converter.getAvailableOutputFormats(['data.csv', 'book.pdf']), converter.DOCUMENT_OUTPUT_FORMATS);
+assert.deepEqual(converter.getAvailableOutputFormats(['table.md', 'book.pdf'], ['table.md']), converter.DOCUMENT_OUTPUT_FORMATS);
+assert.equal(converter.sameFormatOutput('book.markdown', 'md'), true);
+assert.equal(converter.sameFormatOutput('book.yml', 'yaml'), true);
+assert.equal(converter.sameFormatOutput('book.pdf', 'md'), false);
+assert.equal(converter.stripMarkdownFrontmatter('---\ntitle: X\n---\n\n# Heading'), '# Heading');
+assert.equal(converter.markdownForPlainText('---\ntitle: X\n---\n\n# Heading\n\n**bold**'), 'Heading\n\nbold');
+const plain = '# Literal title\n1. Plain line\n* literal asterisk';
+assert.equal(text.markdownToText(converter.plainTextForMarkdown(plain)), plain);
+console.log('PASS Universal Converter: input detection, output compatibility, same-format preservation, frontmatter and TXT/MD safety');

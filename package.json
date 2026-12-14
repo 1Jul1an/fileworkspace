@@ -1,6 +1,6 @@
 {
   "name": "fileworkspace",
-  "version": "2.3.1",
+  "version": "2.6.1",
   "private": true,
   "scripts": {
     "dev": "next dev --webpack",
@@ -16,7 +16,15 @@
     "prebuild": "node scripts/prepare-assets.cjs",
     "test:tools": "node tests/tools.test.cjs",
     "predev:turbo": "node scripts/prepare-assets.cjs",
-    "test:inspector": "node tests/inspector.test.cjs"
+    "test:inspector": "node tests/inspector.test.cjs",
+    "test:converter": "node tests/universal-converter.test.cjs",
+    "test:pdf-export": "node tests/pdf-export.test.cjs",
+    "test": "npm run test:merge && npm run test:tools && npm run test:inspector && npm run test:converter && npm run test:pdf-export && npm run test:dispatcher && npm run test:branding && npm run test:text-studio && npm run test:text-studio-ui && npm run test:gif && npm run test:gif-ui",
+    "test:branding": "node tests/branding.test.cjs",
+    "test:text-studio": "node tests/text-studio.test.cjs",
+    "test:text-studio-ui": "node tests/text-studio-ui.test.cjs",
+    "test:gif": "node tests/gif-studio.test.cjs",
+    "test:gif-ui": "node tests/gif-ui.test.cjs"
   },
   "dependencies": {
     "jszip": "3.10.1",
@@ -31,7 +39,9 @@
     "hash-wasm": "4.12.0",
     "tesseract.js": "6.0.1",
     "tesseract.js-core": "6.0.0",
-    "exifr": "7.1.3"
+    "exifr": "7.1.3",
+    "gifsicle-wasm-browser": "1.5.19",
+    "gifenc": "1.0.3"
   },
   "devDependencies": {
     "@types/node": "25.6.0",

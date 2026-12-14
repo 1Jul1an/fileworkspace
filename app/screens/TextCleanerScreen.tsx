@@ -1,75 +1,92 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import {useMemo,useRef,useState,type ChangeEvent} from 'react';
+import {analyze,categories,highlightPage,highlightTotals,defaultRules,preset,presets,transform,decodeTextFile,encodeOperation,type Rules,type Action,type Category,type Encoding} from '../lib/text-studio';
+import {download,zipOutputs,type Output} from '../lib/workbench';
 
-export default function TextCleanerPage() {
-  const [source, setSource] = useState("");
-  const [copied, setCopied] = useState(false);
-  const output = useMemo(() => source.replace(/ /g, "_"), [source]);
-  const replacedCount = useMemo(() => (source.match(/ /g) || []).length, [source]);
+const actions:Action[]=['keep','remove','space','normalize'];
+const actionLabels:Record<Action,string>={keep:'Keep',remove:'Remove',space:'Replace with space',normalize:'Normalize'};
+const encodings:Encoding[]=['base64-encode','base64-decode','url-encode','url-decode','html-encode','html-decode'];
+const boolRules=[['underscore','Spaces → underscores'],['collapse','Collapse repeated spaces'],['trimEnd','Trim trailing whitespace'],['tabs','Tabs → spaces'],['blankLines','Remove blank lines'],['dedupe','Remove duplicate lines'],['sort','Sort lines'],['typography','Normalize punctuation'],['ascii','Remove non-ASCII characters'],['lineEndings','Normalize line endings to LF']] as const;
+const views = [['inspect','Unicode inspector'],['rules','Character rules'],['operations','Text operations'],['replace','Find & replace'],['encoding','Encoding'],['batch','Batch files']] as const;
+type View = typeof views[number][0];
+const allCategories=Object.keys(categories) as Category[];
+const fileLimit=5*1024*1024;
+function report(name:string,text:string,output:string,rules:Rules){return {file:name,scope:'Unicode and text hygiene only; no AI authorship or provenance determination.',positionLimitPerCodePoint:100,positionUnits:'offset: zero-based UTF-16; character, line and column: one-based code points',rules,input:analyze(text),output:analyze(output),changed:text!==output};}
+function getError(e:unknown){return e instanceof Error?e.message:String(e);}
 
-  async function copyOutput() {
-    if (!output) return;
-    try {
-      await navigator.clipboard.writeText(output);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      const fallback = document.createElement("textarea");
-      fallback.value = output;
-      fallback.style.position = "fixed";
-      fallback.style.opacity = "0";
-      document.body.appendChild(fallback);
-      fallback.select();
-      const successful = document.execCommand("copy");
-      fallback.remove();
-      setCopied(successful);
-      window.setTimeout(() => setCopied(false), 1800);
-    }
-  }
-
-  return (
-    <main data-route="text-cleaner" className="app-shell">
-      <section className="page-workspace text-cleaner-workspace">
-        <header className="topbar">
-          <div>
-            <p className="eyebrow">FILEWORKSPACE / TEXT UTILITIES</p>
-            <h1>Text Cleaner</h1>
-            <p>Replace every regular space with an underscore. The result updates as you type.</p>
-          </div>
-          <a className="back-link" href="/">All tools</a>
-        </header>
-
-        <div className="text-cleaner-layout">
-          <section className="panel text-cleaner-panel">
-            <div className="panel-heading compact-heading">
-              <div><h2>Input</h2><p>Paste or type your text here.</p></div>
-              <button type="button" className="ghost-button" onClick={() => { setSource(""); setCopied(false); }} disabled={!source}>Clear</button>
-            </div>
-            <textarea
-              className="text-cleaner-area"
-              value={source}
-              onChange={(event) => { setSource(event.target.value); setCopied(false); }}
-              placeholder={'Paste text here…\n\nEvery regular space will become an underscore.'}
-              spellCheck={false}
-            />
-            <div className="text-cleaner-foot"><span>{source.length.toLocaleString()} characters</span><span>{replacedCount.toLocaleString()} spaces to replace</span></div>
-          </section>
-
-          <section className="panel text-cleaner-panel text-cleaner-output-panel">
-            <div className="panel-heading compact-heading">
-              <div><h2>Output</h2><p>Ready to copy.</p></div>
-              <span className="status-chip">Live preview</span>
-            </div>
-            <textarea className="text-cleaner-area output" value={output} readOnly placeholder="Your cleaned text will appear here…" spellCheck={false}/>
-            <div className="text-cleaner-foot">
-              <span>{output.length.toLocaleString()} characters</span>
-              <button type="button" className="primary-button text-copy-button" onClick={copyOutput} disabled={!output}>{copied ? "Copied ✓" : "Copy output"}</button>
-            </div>
-          </section>
-        </div>
-        <p className="tool-footnote">Only ordinary space characters are replaced. Line breaks and tabs remain unchanged. Multiple consecutive spaces become the same number of underscores.</p>
-      </section>
-    </main>
-  );
+export default function TextCleanerPage(){
+  const [source,setSource]=useState(''),[rules,setRules]=useState<Rules>(defaultRules),[selectedPreset,setSelectedPreset]=useState('Inspect only');
+  const [files,setFiles]=useState<File[]>([]),[fileName,setFileName]=useState('text.txt'),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[copied,setCopied]=useState(false);
+  const [view,setView]=useState<View>('inspect');
+  const [filter,setFilter]=useState<Category|'all'>('all'),[showCount,setShowCount]=useState(40),[marked,setMarked]=useState(false),[encoding,setEncoding]=useState<Encoding>('base64-encode');
+  const [highlightCategories,setHighlightCategories]=useState<Category[]>(allCategories),[highlightTarget,setHighlightTarget]=useState<'input'|'output'|'both'>('both'),[highlightLayout,setHighlightLayout]=useState<'inline'|'separate'>('inline'),[editingInput,setEditingInput]=useState(false),[inputPage,setInputPage]=useState(0),[outputPage,setOutputPage]=useState(0);
+  const [search,setSearch]=useState(''),[replacement,setReplacement]=useState(''),[regex,setRegex]=useState(false);
+  const inputRef=useRef<HTMLTextAreaElement>(null),fileRef=useRef<HTMLInputElement>(null);
+  const scan=useMemo(()=>analyze(source),[source]);
+  const result=useMemo(()=>{try{if(rules.regex&&source.length>100000)throw Error('Regex is limited to 100,000 UTF-16 units.');return {text:transform(source,rules),error:''};}catch(e){return {text:source,error:getError(e)};}},[source,rules]);
+  const output=result.text,after=useMemo(()=>analyze(output),[output]);
+  const displayed=scan.findings.filter(f=>filter==='all'||filter===f.category);
+  const selectedCount=Object.values(rules.actions).filter(a=>a!=='keep').length+Object.values(rules.overrides).filter(a=>a!=='keep').length;
+  const update=(patch:Partial<Rules>)=>{setRules(r=>({...r,...patch}));setSelectedPreset('Custom');setOutputPage(0);setCopied(false);setMessage('');};
+  function usePreset(name:string){setRules(preset(name));setSelectedPreset(name);setOutputPage(0);setSearch('');setReplacement('');setRegex(false);setCopied(false);setMessage('');setError('');}
+  function sourceChange(value:string){if(!value)setEditingInput(true);setSource(value);setCopied(false);setMessage('');setError('');setShowCount(40);setInputPage(0);setOutputPage(0);}
+  async function copy(){try{await navigator.clipboard.writeText(output);setCopied(true);setMessage('Copied to clipboard.');}catch{setError('Clipboard access failed. Select and copy the output manually.');}}
+  async function addFiles(list:File[]){if(!list.length||busy)return;setError('');const valid=list.filter(f=>/\.(txt|md|markdown)$/i.test(f.name)&&f.size<=fileLimit);setFiles(prev=>[...prev,...valid]);if(valid.length>1)setView('batch');if(valid.length&&files.length===0){try{const decoded=decodeTextFile(new Uint8Array(await valid[0].arrayBuffer()));setFileName(valid[0].name);sourceChange(decoded);}catch(e){setError(`${valid[0].name}: ${getError(e)}`);}}if(valid.length!==list.length)setError('Only TXT/MD files up to 5 MiB each are supported.');}
+  async function openFile(f:File){try{const decoded=decodeTextFile(new Uint8Array(await f.arrayBuffer()));setFileName(f.name);sourceChange(decoded);}catch(e){setError(`${f.name}: ${getError(e)}`);}}
+  function pick(e:ChangeEvent<HTMLInputElement>){void addFiles(Array.from(e.target.files??[]));e.target.value='';}
+  async function batch(){if(busy||!files.length||result.error)return;setBusy(true);setError('');setMessage('');const outputs:Output[]=[],reports:unknown[]=[],failures:string[]=[];try{for(const f of files){try{const text=decodeTextFile(new Uint8Array(await f.arrayBuffer()));if(rules.regex&&text.length>100000)throw Error('Regex size limit exceeded.');const clean=transform(text,rules);outputs.push({name:f.name,data:clean});reports.push(report(f.name,text,clean,rules));}catch(e){failures.push(`${f.name}: ${getError(e)}`);}}outputs.push({name:'text-studio-report.json',data:JSON.stringify({reports,failures},null,2),type:'application/json'});await zipOutputs(outputs,'text-studio.zip');setMessage(`${reports.length} file(s) exported; ${failures.length} failed. See the JSON report.`);if(failures.length)setError(failures.join('\n'));}catch(e){setError(getError(e));}finally{setBusy(false);}}
+  function outputName(){return fileName.replace(/(\.[^.]+)$/,'-cleaned$1');}
+  function applyReplace(){try{if(regex&&search){if(source.length>100000)throw Error('Regex is limited to 100,000 UTF-16 units.');new RegExp(search,'gu');}update({find:search,replace:replacement,regex});setError('');}catch(e){setError(getError(e));}}
+  function applyEncoding(){try{sourceChange(encodeOperation(source,encoding));setMessage('Encoding operation applied to input.');}catch(e){setError(getError(e));}}
+  function toggleHighlight(value:boolean){setMarked(value);if(value)setEditingInput(!source);}
+  function editInput(offset?:number,length?:number){setEditingInput(true);if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>{const el=inputRef.current;el?.focus();if(offset!==undefined)el?.setSelectionRange(offset,offset+(length??0));});}
+  const inlineInput=marked&&highlightLayout==='inline'&&highlightTarget!=='output'&&!editingInput;
+  const inlineOutput=marked&&highlightLayout==='inline'&&highlightTarget!=='input';
+  const inputHighlights=useMemo(()=>marked&&highlightTarget!=='output'?highlightPage(source,highlightCategories,inputPage):null,[marked,highlightTarget,source,highlightCategories,inputPage]);
+  const outputHighlights=useMemo(()=>marked&&highlightTarget!=='input'?highlightPage(output,highlightCategories,outputPage):null,[marked,highlightTarget,output,highlightCategories,outputPage]);
+  const inputTotals=useMemo(()=>marked&&highlightTarget!=='output'?highlightTotals(source):{},[marked,highlightTarget,source]);
+  const outputTotals=useMemo(()=>marked&&highlightTarget!=='input'?highlightTotals(output):{},[marked,highlightTarget,output]);
+  const countSelected=(totals:Partial<Record<Category,number>>)=>highlightCategories.reduce((n,cat)=>n+(totals[cat]??0),0);
+  function highlightPane(label:string,text:string,totals:Partial<Record<Category,number>>,data:NonNullable<typeof inputHighlights>,setPage:(n:number)=>void,inline=false){return <div className={'ts-highlight-pane'+(inline?' ts-highlight-inline':'')+(label==='Output'?' ts-highlight-output':'')}><div className="ts-highlight-pane-head"><strong>{inline?'Highlighted view':label}</strong><span>{countSelected(totals).toLocaleString()} matching occurrences · {data.count.toLocaleString()} on this page</span></div><pre className="ts-highlight-text" tabIndex={0} dir="auto" aria-label={`${label} highlighted preview`}>{text?data.runs.map(run=>run.category?<mark key={run.offset} data-category={run.category} title={`${run.code} · ${run.name} · ${categories[run.category][0]} · UTF-16 offset ${run.offset}`} aria-label={`${run.code} ${run.name}`}><bdi>{run.label}</bdi></mark>:<span key={run.offset}>{run.text}</span>):'No text yet.'}</pre>{data.pages>1&&<div className="ts-highlight-pagination"><button className="secondary-button" disabled={data.page===0} onClick={()=>setPage(data.page-1)}>Previous</button><span>Page {data.page+1} / {data.pages} · UTF-16 {data.start.toLocaleString()}–{data.end.toLocaleString()}</span><button className="secondary-button" disabled={data.page+1===data.pages} onClick={()=>setPage(data.page+1)}>Next</button></div>}</div>}
+  const operationCount=boolRules.filter(([key])=>rules[key]).length+Number(rules.normalization!=='none')+Number(rules.casing!=='none');
+  const changed=output!==source;
+  return <main data-route="text-cleaner" className="app-shell"><section className="page-workspace text-studio-workspace">
+    <header className="topbar"><div><p className="eyebrow">FILEWORKSPACE / TEXT UTILITIES</p><h1>Text Studio</h1><p>Clean, transform and inspect text. Everything stays on your device.</p></div><a className="back-link" href="/">All tools</a></header>
+    <section className="panel ts-workbench" aria-label="Text workspace">
+      <div className="ts-toolbar">
+        <div className="ts-preset-area"><label className="ts-preset-label" htmlFor="ts-preset">Preset</label><select id="ts-preset" value={selectedPreset} disabled={busy} onChange={e=>usePreset(e.target.value)}>{selectedPreset==='Custom'&&<option value="Custom" disabled>Custom rules</option>}{Object.keys(presets).map(name=><option key={name}>{name}</option>)}</select><button className="ghost-button ts-reset" disabled={busy||selectedPreset==='Inspect only'} onClick={()=>usePreset('Inspect only')}>Reset rules</button></div>
+        <div className="wb-actions ts-toolbar-files"><button className="secondary-button" disabled={busy} onClick={()=>fileRef.current?.click()}>Add files</button><button className="ghost-button" disabled={!source||busy} onClick={()=>{sourceChange('');setFileName('text.txt');}}>Clear text</button><input hidden ref={fileRef} type="file" multiple accept=".txt,.md,.markdown" onChange={pick}/></div>
+      </div>
+      <div className="ts-quick-actions"><span>Quick actions</span>{['Spaces → underscores','Clean copy','RAG ready'].map(name=><button type="button" className={'secondary-button '+(selectedPreset===name?'ts-active':'')} aria-pressed={selectedPreset===name} key={name} disabled={busy} onClick={()=>usePreset(name)}>{name}</button>)}<span className="ts-preset-hint">Presets replace current rules.</span></div>
+      {selectedPreset==='Aggressive invisible cleanup'||selectedPreset==='Strict ASCII'?<p className="ts-inline-warning">This preset can remove meaningful language, emoji or formatting. Review the output before exporting.</p>:null}
+      <div className="ts-highlight-toolbar"><label className="ts-check"><input id="ts-highlight-toggle" type="checkbox" checked={marked} onChange={e=>toggleHighlight(e.target.checked)}/> Highlight unusual characters</label><span className="ts-highlight-note">Visual only · raw text is unchanged</span>{marked&&<><label className="ts-filter">Layout <select id="ts-highlight-layout" value={highlightLayout} onChange={e=>{setHighlightLayout(e.target.value as typeof highlightLayout);setEditingInput(!source);}}><option value="inline">In editors</option><option value="separate">Separate preview</option></select></label><label className="ts-filter">Show in <select id="ts-highlight-target" value={highlightTarget} onChange={e=>setHighlightTarget(e.target.value as typeof highlightTarget)}><option value="input">Input</option><option value="output">Output</option><option value="both">Both</option></select></label><details className="ts-highlight-filters"><summary>Filters · {highlightCategories.length}/{allCategories.length}</summary><div className="ts-highlight-filter-body"><div className="wb-actions"><button className="secondary-button" onClick={()=>setHighlightCategories([...allCategories])}>Select all</button><button className="ghost-button" onClick={()=>setHighlightCategories([])}>Clear all</button></div><div className="ts-highlight-categories">{allCategories.map(cat=><label key={cat} className="ts-check" title={categories[cat][1]}><input type="checkbox" aria-label={`Highlight ${categories[cat][0]}`} checked={highlightCategories.includes(cat)} onChange={e=>setHighlightCategories(prev=>e.target.checked?[...prev,cat]:prev.filter(c=>c!==cat))}/><span className="ts-highlight-swatch" data-category={cat}/>{categories[cat][0]}</label>)}</div></div></details></>}</div>
+      <div className="ts-editors">
+        <div className="ts-editor" onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();}} onDrop={e=>{if(e.dataTransfer.files.length){e.preventDefault();void addFiles(Array.from(e.dataTransfer.files));}}}><div className="ts-editor-header"><label htmlFor="ts-input">Input</label><div className="ts-editor-actions"><span className="ts-filename" title={fileName}>{fileName}</span>{marked&&highlightLayout==='inline'&&highlightTarget!=='output'&&<button type="button" className="secondary-button ts-view-button" onClick={()=>inlineInput?editInput():setEditingInput(false)}>{inlineInput?'Edit text':'Show highlights'}</button>}</div></div><textarea hidden={inlineInput} id="ts-input" ref={inputRef} className="text-cleaner-area" value={source} onChange={e=>sourceChange(e.target.value)} spellCheck={false} placeholder="Paste your text or drop a TXT / Markdown file here…"/>{inlineInput&&inputHighlights&&highlightPane('Input',source,inputTotals,inputHighlights,setInputPage,true)}<div className="ts-editor-footer"><span>{scan.characters.toLocaleString()} characters · {scan.words.toLocaleString()} words</span><span>{scan.ordinarySpaces.toLocaleString()} spaces · {scan.tabs.toLocaleString()} tabs</span></div></div>
+        <div className="ts-editor"><div className="ts-editor-header"><label htmlFor="ts-output">Output</label><span className={'ts-output-state '+(changed&&!result.error?'ts-changed':'')}>{result.error?'Rule error':changed?'Modified':'Unchanged'}</span></div><textarea hidden={inlineOutput} id="ts-output" className="text-cleaner-area output" value={output} readOnly spellCheck={false} placeholder="Your output appears here as you type…"/>{inlineOutput&&outputHighlights&&highlightPane('Output',output,outputTotals,outputHighlights,setOutputPage,true)}<div className="ts-editor-footer"><span>{after.characters.toLocaleString()} characters · {after.words.toLocaleString()} words</span><span>{after.totalFindings.toLocaleString()} findings</span></div></div>
+      </div>
+      {marked&&highlightLayout==='inline'&&<p className="ts-highlight-inline-note">Highlighted views are read-only. Use Edit text to change input, or Separate preview to edit while inspecting. Copy output and downloads always use raw text.</p>}
+      {marked&&highlightLayout==='separate'&&<section className="ts-highlight-view" aria-label="Highlighted text"><p className="ts-highlight-note">Read-only preview. Invisible characters are represented by their Unicode code points. Hover for details. Edit and copy in the original fields above.</p><div className={'ts-highlight-grid '+(highlightTarget==='both'?'ts-highlight-both':'')}>{inputHighlights&&highlightPane('Input',source,inputTotals,inputHighlights,setInputPage)}{outputHighlights&&highlightPane('Output',output,outputTotals,outputHighlights,setOutputPage)}</div></section>}
+      <div className="ts-export"><div className="ts-live"><span className="ts-live-dot"/><span>Live preview</span><span className="ts-muted-separator">·</span><span>{scan.totalFindings.toLocaleString()} input findings → {after.totalFindings.toLocaleString()} output</span></div><div className="wb-actions"><button className="secondary-button" disabled={!source||!!result.error} onClick={()=>download(output,outputName())}>Download text</button><button className="primary-button" disabled={!source||!!result.error} onClick={()=>void copy()}>{copied?'Copied ✓':'Copy output'}</button></div></div>
+      {result.error&&<p role="alert" className="ts-warning">{result.error} Output is unchanged.</p>}
+    </section>
+    {message&&<p role="status" className="ts-notice">{message}</p>}{error&&<p role="alert" className="ts-warning">{error}</p>}
+    <section className="panel ts-tools" aria-label="Text analysis and settings">
+      <nav className="ts-tabs" aria-label="Text Studio sections">{views.map(([key,label])=>{const count=key==='inspect'?scan.totalFindings:key==='rules'?selectedCount:key==='operations'?operationCount:key==='replace'?Number(!!rules.find):key==='batch'?files.length:0;return <button key={key} type="button" aria-pressed={view===key} className={view===key?'ts-tab is-active':'ts-tab'} onClick={()=>setView(key)}>{label}{count>0&&<span className="ts-tab-count">{count.toLocaleString()}</span>}</button>;})}</nav>
+      <div className="ts-tool-body wb-panel">
+      {view==='inspect'&&<><div className="ts-heading"><div><h2>Unicode &amp; hidden character inspector</h2><p className="wb-muted">{scan.findings.length} distinct code points · {scan.totalFindings} occurrences. Findings may be entirely legitimate.</p></div><button className="secondary-button" disabled={!source||!!result.error} onClick={()=>download(JSON.stringify(report(fileName,source,output,rules),null,2),'unicode-report.json','application/json')}>Export JSON report</button></div>
+        <p className="ts-scope">Character-level inspection only. Findings do not establish AI authorship or statistical watermarks.</p>
+        <div className="ts-heading"><label className="ts-filter">Category <select value={filter} onChange={e=>{setFilter(e.target.value as Category|'all');setShowCount(40);}}><option value="all">All categories</option>{(Object.keys(categories) as Category[]).map(c=><option key={c} value={c}>{categories[c][0]}</option>)}</select></label><button className="secondary-button" onClick={()=>toggleHighlight(!marked)}>{marked?'Hide highlights':'Highlight unusual characters'}</button></div>
+        {!displayed.length?<p className="wb-empty">{source?'No monitored code points in this category.':'Paste text to inspect its Unicode characters.'}</p>:<div className="wb-table-wrap"><table className="wb-table ts-findings"><thead><tr><th>Code point / name</th><th>Category</th><th>Count</th><th>Positions</th><th>Action</th></tr></thead><tbody>{displayed.slice(0,showCount).map(f=><tr key={f.code}><td><strong className="ts-code">{f.code}</strong><small>{f.name}{f.example?` → ${f.example}`:''}</small></td><td title={categories[f.category][1]}>{categories[f.category][0]}</td><td>{f.count}</td><td><button className="ghost-button" onClick={()=>{const p=f.positions[0];const domOffset=source.slice(0,p.offset).replace(/\r\n?/g,'\n').length;editInput(domOffset,String.fromCodePoint(parseInt(f.code.slice(2),16)).length);}}>L{f.positions[0].line}:C{f.positions[0].column}</button><details><summary>More positions</summary><span className="ts-positions">{f.positions.map(p=>`L${p.line}:C${p.column}`).join(', ')}{f.count>f.positions.length?' …':''}</span></details></td><td><select aria-label={`Action for ${f.code}`} value={rules.overrides[f.code]??''} onChange={e=>{const next={...rules.overrides};if(e.target.value)next[f.code]=e.target.value as Action;else delete next[f.code];update({overrides:next});}}><option value="">Category ({actionLabels[rules.actions[f.category]??'keep']})</option>{actions.map(a=><option key={a} value={a}>{actionLabels[a]}</option>)}</select></td></tr>)}</tbody></table></div>}
+        {displayed.length>showCount&&<button className="secondary-button" onClick={()=>setShowCount(n=>n+100)}>Show more ({displayed.length-showCount} remaining)</button>}<details className="ts-help"><summary>About findings and positions</summary><p className="wb-muted">Positions are 1-based line and code-point column; first 100 per code point are retained. The JSON report includes UTF-16 offsets. Lookalikes cover a selected Latin/Greek/Cyrillic subset; normalization is not a full confusable detector.</p></details>
+      <div className="ts-analysis-stats"><span><strong>{scan.bytes.toLocaleString()}</strong> UTF-8 bytes</span><span><strong>{scan.lines.toLocaleString()}</strong> lines</span><span><strong>{scan.estimatedTokens.toLocaleString()}</strong> est. tokens</span><span><strong>{scan.repeatedSpaceRuns.toLocaleString()}</strong> repeated-space runs</span><span><strong>{scan.trailingWhitespaceLines.toLocaleString()}</strong> trailing whitespace lines</span></div></>}
+      {view==='rules'&&<><div className="ts-heading"><div><h2>Character rules</h2><p className="wb-muted">{selectedCount} active rules. Individual code point overrides take precedence.</p></div></div><div className="ts-rule-grid">{(Object.keys(categories) as Category[]).map(cat=><label className="ts-rule" key={cat}><span>{categories[cat][0]}</span><select aria-label={categories[cat][0]} value={rules.actions[cat]??'keep'} onChange={e=>update({actions:{...rules.actions,[cat]:e.target.value as Action}})}>{actions.map(a=><option key={a} value={a}>{actionLabels[a]}</option>)}</select></label>)}</div><p className="ts-warning">Removing joiners, variation selectors, tags, marks or direction controls can change emojis, languages, mathematics or code. Normalize only where appropriate.</p></>}
+      {view==='operations'&&<><div><h2>Text operations</h2><p className="wb-muted">Choose the transformations to apply in the live output.</p></div><div className="ts-options-grid"><div className="ts-option-group"><h3>Whitespace &amp; lines</h3>{boolRules.filter(([key])=>key!=='typography'&&key!=='ascii').map(([key,label])=><label key={key} className="ts-check"><input type="checkbox" checked={rules[key]} onChange={e=>update({[key]:e.target.checked})}/>{label}</label>)}</div><div className="ts-option-group"><h3>Formatting &amp; Unicode</h3>{boolRules.filter(([key])=>key==='typography'||key==='ascii').map(([key,label])=><label key={key} className="ts-check"><input type="checkbox" checked={rules[key]} onChange={e=>update({[key]:e.target.checked})}/>{label}</label>)}<label className="wb-field">Unicode normalization<select value={rules.normalization} onChange={e=>update({normalization:e.target.value as Rules['normalization']})}>{['none','NFC','NFD','NFKC','NFKD'].map(n=><option key={n}>{n}</option>)}</select></label><label className="wb-field">Case conversion<select value={rules.casing} onChange={e=>update({casing:e.target.value as Rules['casing']})}>{['none','upper','lower','snake','kebab','camel'].map(n=><option key={n}>{n}</option>)}</select></label></div></div><p className="wb-muted">Line and case operations, compatibility normalization and ASCII mode can change Markdown or remove meaningful content.</p></>}
+      {view==='replace'&&<><div><h2>Find &amp; replace</h2><p className="wb-muted">Apply a literal or global Unicode replacement to the output.</p></div><div className="ts-options-grid"><label className="wb-field">Find<input value={search} onChange={e=>setSearch(e.target.value)}/></label><label className="wb-field">Replace with<input value={replacement} onChange={e=>setReplacement(e.target.value)}/></label></div><label className="ts-check"><input type="checkbox" checked={regex} onChange={e=>setRegex(e.target.checked)}/> Regular expression (global, Unicode)</label><div className="wb-actions"><button className="secondary-button" onClick={applyReplace}>Apply rule</button><button className="ghost-button" onClick={()=>{setSearch('');setReplacement('');setRegex(false);update({find:'',replace:'',regex:false});}}>Clear rule</button></div>{regex&&<p className="ts-warning">Complex expressions can block the browser. Use trusted patterns and short inputs.</p>}</>}
+      {view==='encoding'&&<><div><h2>Encoding</h2><p className="wb-muted">Encode or decode the input itself.</p></div><div className="ts-encoding-row"><label className="wb-field">Operation<select value={encoding} onChange={e=>setEncoding(e.target.value as Encoding)}>{encodings.map(e=><option key={e}>{e}</option>)}</select></label><button className="secondary-button" disabled={!source} onClick={applyEncoding}>Apply to input</button></div><p className="wb-muted">HTML decoding supports numeric and common named entities. Encoded text is never rendered as HTML.</p></>}
+      {view==='batch'&&<><div className="ts-heading"><div><h2>Batch files</h2><p className="wb-muted">Apply current rules to TXT and Markdown. Originals are not modified.</p></div><button className="secondary-button" disabled={busy||!files.length} onClick={()=>setFiles([])}>Clear queue</button></div>{files.length?<><div className="wb-file-list">{files.map((f,i)=><div key={i}><span>{f.name}<small>{f.size.toLocaleString()} bytes</small></span><div className="wb-actions"><button className="secondary-button" disabled={busy} onClick={()=>void openFile(f)}>Inspect</button><button aria-label={`Remove ${f.name}`} disabled={busy} onClick={()=>setFiles(x=>x.filter((_,j)=>i!==j))}>×</button></div></div>)}</div><button className="primary-button" disabled={busy||!!result.error} onClick={()=>void batch()}>{busy?'Processing…':'Export cleaned files + report (ZIP)'}</button></>:<p className="wb-empty">No files selected. Use Add files or drop files into the input.</p>}</>}
+      </div>
+    </section>
+    <p className="tool-footnote">All processing runs locally. Counts describe Unicode code points, not grapheme clusters; token counts are estimates.</p>
+  </section></main>;
 }

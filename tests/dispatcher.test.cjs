@@ -23,12 +23,12 @@ const router = load('app/components/WorkspaceRouter.tsx', name => {
   if (name === 'next/dynamic') return loader => ({loader});
   throw Error('Unexpected import '+name);
 }).default;
-const expected = {'/':'OverviewScreen','/merge':'MergeScreen','/edit':'EditScreen','/markdown':'MarkdownScreen','/convert':'ConvertScreen','/text-cleaner':'TextCleanerScreen','/metadata-cleaner':'MetadataCleanerScreen','/renamer':'RenamerScreen','/compare':'CompareScreen','/data':'DataScreen','/splitter':'SplitterScreen','/rag':'RagScreen','/ocr':'OcrScreen','/images':'ImageScreen','/inspector':'InspectorScreen'};
+const expected = {'/':'OverviewScreen','/merge':'MergeScreen','/edit':'EditScreen','/markdown':'ConvertScreen','/convert':'ConvertScreen','/text-cleaner':'TextCleanerScreen','/metadata-cleaner':'MetadataCleanerScreen','/renamer':'RenamerScreen','/compare':'CompareScreen','/data':'DataScreen','/splitter':'SplitterScreen','/rag':'RagScreen','/ocr':'OcrScreen','/images':'ImageScreen','/inspector':'InspectorScreen','/gif':'GifScreen'};
 for (const [route,screen] of Object.entries(expected)) {
   const entry = path.join(root,'app',route.slice(1),'page.tsx');
   assert.equal(fs.readFileSync(entry,'utf8').trim(),'export { default } from "@/app/components/WorkspaceRouter";');
   const screenSource=fs.readFileSync(path.join(root,'app/screens',screen+'.tsx'),'utf8');
-  const marker=route==='/'?'overview':route.slice(1);
+  const marker=route==='/'?'overview':route==='/markdown'?'convert':route.slice(1);
   assert.ok(screenSource.includes(`data-route="${marker}"`)||screenSource.includes(`<Workbench route="${marker}"`));
   for (const value of [route, route === '/' ? '/' : route+'/']) {
     pathname=value;

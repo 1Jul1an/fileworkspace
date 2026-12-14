@@ -1,9 +1,15 @@
 "use client";
 
-import { ChangeEvent, DragEvent, KeyboardEvent, useMemo, useRef, useState } from "react";
+import { ChangeEvent, DragEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
+import { PDFDocument } from "pdf-lib";
+import { convertPdf } from "../lib/pdf-markdown";
+import { decodeText as decodeFileText } from "../lib/merge-text";
+import { appendTextPdf } from "../lib/merge-pdf";
+import { exportTables, readTables, type Table } from "../lib/data-converter";
+import { getAvailableOutputFormats, getInputFormat, isStructuredDataInput, markdownForPlainText, outputLabel, plainTextForMarkdown, sameFormatOutput, type UniversalOutputFormat } from "../lib/universal-converter";
 
-type OutputFormat = "md" | "pdf";
+type OutputFormat = UniversalOutputFormat;
 type AssetFile = { path: string; blob: Blob; mime: string };
 type ConvertedDocument = {
   title: string;
@@ -11,7 +17,9 @@ type ConvertedDocument = {
   markdown: string;
   assets: AssetFile[];
   warnings: string[];
-  format: "EPUB" | "MOBI" | "DOCX" | "ODT";
+  format: string;
+  plainText?: string;
+  tables?: Table[];
 };
 type WordContext = {
   relationships: Map<string, { target: string; type: string; external: boolean }>;
@@ -763,7 +771,7 @@ async function convertOdt(file: File): Promise<ConvertedDocument> {
   };
 }
 
-async function convertFile(file: File): Promise<ConvertedDocument> {
+async function convertEbookOrOfficeFile(file: File): Promise<ConvertedDocument> {
   const extension = fileExtension(file.name);
   if (extension === "epub") return convertEpub(file);
   if (["mobi", "azw", "azw3"].includes(extension)) return convertMobi(file);
@@ -773,8 +781,9 @@ async function convertFile(file: File): Promise<ConvertedDocument> {
 }
 
 function inlineMarkdownToHtml(source: string, assetUrls: Map<string, string>): string {
-  let value = escapeHtml(source);
-  value = value.replace(/&lt;(\/?)(u|sup|sub)&gt;/gi, "<$1$2>");
+  const escaped: string[] = [];
+  let value = escapeHtml(source).replace(/\\([\\`*_{}\[\]()#+.=!<>|~\-])/g, (_match, character: string) => `\u0000${escaped.push(character) - 1}\u0000`);
+  value = value.replace(/&lt;(\/?)(u|sup|sub)&gt;/gi, "<$1$2>").replace(/&lt;br\s*\/?&gt;/gi, "<br>");
   value = value.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt: string, path: string) => {
     const src = assetUrls.get(path) || "";
     return src ? `<img src="${src}" alt="${alt}" />` : `<span class="missing-image">[${alt}]</span>`;
@@ -787,6 +796,7 @@ function inlineMarkdownToHtml(source: string, assetUrls: Map<string, string>): s
   value = value.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   value = value.replace(/\*([^*]+)\*/g, "<em>$1</em>");
   value = value.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  value = value.replace(/\u0000(\d+)\u0000/g, (_match, index: string) => escapeHtml(escaped[Number(index)] || ""));
   return value;
 }
 
@@ -817,6 +827,7 @@ function markdownToHtml(markdown: string, assetUrls: Map<string, string>): strin
     }
     if (code) { code.push(line); continue; }
     const trimmed = line.trim();
+    if (/^<!--\s*source-page:\s*\d+\s*-->$/i.test(trimmed)) continue;
     if (!trimmed) { flushParagraph(); closeList(); continue; }
     const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
@@ -892,158 +903,477 @@ function downloadBlob(blob: Blob, fileName: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-async function downloadMarkdownBundle(documents: ConvertedDocument[]) {
-  if (documents.length === 1 && documents[0].assets.length === 0) {
-    downloadBlob(new Blob([documents[0].markdown], { type: "text/markdown;charset=utf-8" }), `${safeBaseName(documents[0].sourceName)}.md`);
-    return "Markdown-Datei wurde heruntergeladen.";
-  }
-  const zip = new JSZip();
-  for (const document of documents) {
-    const base = safeBaseName(document.sourceName);
-    const folder = documents.length === 1 ? zip : zip.folder(base)!;
-    folder.file(`${base}.md`, document.markdown);
-    for (const asset of document.assets) folder.file(asset.path, asset.blob);
-  }
-  const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
-  downloadBlob(blob, "fileworkspace-markdown-export.zip");
-  return "Markdown-Export wurde als ZIP mit zugehörigen Bildern heruntergeladen.";
-}
 
 function formatForFile(file: File): string {
-  const extension = fileExtension(file.name);
-  if (extension === "epub") return "EPUB ebook";
-  if (["mobi", "azw", "azw3"].includes(extension)) return "Kindle MOBI / AZW";
-  if (extension === "docx") return "Word document";
-  if (extension === "odt") return "OpenDocument text";
-  return "Unsupported";
+  const format = getInputFormat(file.name, file.type).toUpperCase();
+  const labels: Record<string, string> = {
+    PDF: "PDF document", EPUB: "EPUB ebook", MOBI: "Kindle MOBI", AZW: "Kindle AZW", AZW3: "Kindle AZW3",
+    DOCX: "Word document", ODT: "OpenDocument text", MD: "Markdown document", MARKDOWN: "Markdown document",
+    TXT: "Plain text", HTML: "HTML document", HTM: "HTML document", XLSX: "Excel workbook", CSV: "CSV table",
+    TSV: "Tab-separated table", JSON: "JSON data", JSONL: "JSON Lines", YAML: "YAML data", YML: "YAML data"
+  };
+  return labels[format] || `${format} file`;
 }
 
-function isEbook(file: File): boolean {
-  return ["epub", "mobi", "azw", "azw3"].includes(fileExtension(file.name));
+
+function tableCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
 }
+
+async function tablesToMarkdown(tables: Table[], sourceName: string, headers: boolean): Promise<string> {
+  const exports = await exportTables(tables, "md", headers, safeBaseName(sourceName));
+  return tables.map((table, index) => {
+    const body = exports[index]?.data;
+    return `## ${table.name}\n\n${typeof body === "string" ? body : ""}`;
+  }).join("\n\n");
+}
+
+function tablesToPlainText(tables: Table[]): string {
+  return tables.map((table) => `${table.name}\n${table.rows.map((row) => row.map(tableCell).join("\t")).join("\n")}`).join("\n\n");
+}
+
+function stripFrontmatter(markdown: string): string {
+  return markdown.replace(/^\uFEFF?---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/, "");
+}
+
+function uniqueFolderName(file: File, index: number): string {
+  return `${safeBaseName(file.name)}-${String(index + 1).padStart(2, "0")}`;
+}
+
+function fileKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+type ConverterSettings = {
+  pageMarkers: boolean;
+  detectHeadings: boolean;
+  joinHyphenation: boolean;
+  ocrEnabled: boolean;
+  ocrLang: string;
+  dataHeaders: boolean;
+  markdownTableKeys: string[];
+};
+type OutputArtifact = { path: string; blob: Blob };
+
+async function convertFile(file: File, settings: ConverterSettings, onPage: (page: number, total: number) => void): Promise<ConvertedDocument> {
+  const extension = getInputFormat(file.name, file.type);
+  const title = safeBaseName(file.name).replace(/[-_]+/g, " ");
+
+  if (extension === "pdf") {
+    let worker: any;
+    try {
+      const ocrPage = settings.ocrEnabled ? async (page: any) => {
+        const { createOcr, renderPdfPage } = await import("../lib/ocr");
+        worker ??= await createOcr(settings.ocrLang.split("+"), () => undefined);
+        const canvas = await renderPdfPage(page);
+        try { return (await worker.recognize(canvas)).data.text; }
+        finally { canvas.width = 0; canvas.height = 0; }
+      } : undefined;
+      const result = await convertPdf(file, {
+        pageMarkers: settings.pageMarkers,
+        detectHeadings: settings.detectHeadings,
+        joinHyphenation: settings.joinHyphenation,
+        ocrPage,
+      }, onPage);
+      return {
+        title: result.title,
+        sourceName: file.name,
+        markdown: result.markdown,
+        plainText: markdownForPlainText(result.markdown),
+        assets: [],
+        warnings: [...result.warnings, "Embedded PDF images and diagrams are not extracted. OCR recognizes text on pages without an extractable text layer only."],
+        format: "PDF",
+      };
+    } finally {
+      if (worker) await worker.terminate();
+    }
+  }
+
+  if (isStructuredDataInput(file.name) || settings.markdownTableKeys.includes(fileKey(file))) {
+    const tables = await readTables(file);
+    const markdown = await tablesToMarkdown(tables, file.name, settings.dataHeaders);
+    return {
+      title,
+      sourceName: file.name,
+      markdown: withFrontmatter(title, "", file.name, extension.toUpperCase(), markdown),
+      plainText: tablesToPlainText(tables),
+      assets: [],
+      warnings: ["Tabular data is exported as values. Original spreadsheet formatting, charts and formulas are not preserved."],
+      format: extension.toUpperCase(),
+      tables,
+    };
+  }
+
+  if (extension === "md" || extension === "markdown") {
+    const decoded = decodeFileText(new Uint8Array(await file.arrayBuffer()));
+    return {
+      title,
+      sourceName: file.name,
+      markdown: decoded.text,
+      plainText: markdownForPlainText(decoded.text),
+      assets: [],
+      warnings: [...(decoded.warning ? [decoded.warning] : []), ...( /!\[[^\]]*\]\([^)]+\)/.test(decoded.text) ? ["Markdown image links are preserved as references, but linked image files are not automatically bundled."] : [])],
+      format: "MD",
+    };
+  }
+
+  if (extension === "txt") {
+    const decoded = decodeFileText(new Uint8Array(await file.arrayBuffer()));
+    const body = plainTextForMarkdown(decoded.text);
+    return {
+      title,
+      sourceName: file.name,
+      markdown: withFrontmatter(title, "", file.name, "TXT", body),
+      plainText: decoded.text,
+      assets: [],
+      warnings: ["Plain text has no semantic heading or formatting information. No headings were inferred.", ...(decoded.warning ? [decoded.warning] : [])],
+      format: "TXT",
+    };
+  }
+
+  if (extension === "html" || extension === "htm") {
+    const decoded = decodeFileText(new Uint8Array(await file.arrayBuffer()));
+    const parsed = new DOMParser().parseFromString(decoded.text, "text/html");
+    const body = parsed.body || parsed.documentElement;
+    const markdownBody = htmlBodyToMarkdown(body, (src) => /^(?:https?:|data:image\/)/i.test(src) ? src : "");
+    const warnings = ["HTML was reconstructed as Markdown; CSS layout and scripts are not retained."];
+    if (body.querySelector("img[src^='http'], img[src^='data:image']")) warnings.push("External or data-URL images are referenced in Markdown but are not bundled as local assets.");
+    if (decoded.warning) warnings.push(decoded.warning);
+    return {
+      title: parsed.title?.trim() || title,
+      sourceName: file.name,
+      markdown: withFrontmatter(parsed.title?.trim() || title, "", file.name, "HTML", markdownBody),
+      plainText: markdownForPlainText(markdownBody),
+      assets: [],
+      warnings,
+      format: "HTML",
+    };
+  }
+
+  return convertEbookOrOfficeFile(file);
+}
+
+function buildDocumentRecord(document: ConvertedDocument) {
+  return {
+    title: document.title,
+    source_file: document.sourceName,
+    source_format: document.format,
+    content_markdown: document.markdown,
+    content_text: document.plainText ?? markdownForPlainText(document.markdown),
+    warnings: document.warnings,
+  };
+}
+
+async function addArtifactsForFormat(
+  file: File,
+  document: ConvertedDocument,
+  format: OutputFormat,
+  folder: string,
+  artifacts: OutputArtifact[],
+  dataHeaders: boolean,
+): Promise<ConvertedDocument[]> {
+  const base = safeBaseName(file.name);
+  const mimeByFormat: Record<string, string> = {
+    md: "text/markdown;charset=utf-8", txt: "text/plain;charset=utf-8", html: "text/html;charset=utf-8",
+    json: "application/json;charset=utf-8", jsonl: "application/x-ndjson;charset=utf-8", yaml: "application/yaml;charset=utf-8",
+    csv: "text/csv;charset=utf-8", tsv: "text/tab-separated-values;charset=utf-8",
+  };
+
+  if (sameFormatOutput(file.name, format)) {
+    artifacts.push({ path: `${format.toUpperCase()}/${folder}/${file.name}`, blob: file });
+    return [];
+  }
+
+  if (format === "pdf") return [document];
+  if (format === "md") {
+    artifacts.push({ path: `MD/${folder}/${base}.md`, blob: new Blob([document.markdown], { type: mimeByFormat.md }) });
+    for (const asset of document.assets) artifacts.push({ path: `MD/${folder}/${asset.path}`, blob: asset.blob });
+    return [];
+  }
+  if (format === "txt") {
+    const text = document.plainText ?? markdownForPlainText(stripFrontmatter(document.markdown));
+    artifacts.push({ path: `TXT/${folder}/${base}.txt`, blob: new Blob([text], { type: mimeByFormat.txt }) });
+    return [];
+  }
+  if (format === "html") {
+    const html = await buildPrintHtml([document]);
+    artifacts.push({ path: `HTML/${folder}/${base}.html`, blob: new Blob([html], { type: mimeByFormat.html }) });
+    return [];
+  }
+
+  if (["csv", "tsv", "xlsx", "json", "jsonl", "yaml"].includes(format)) {
+    if (document.tables) {
+      const exports = await exportTables(document.tables, format, dataHeaders, base);
+      for (const item of exports) {
+        const blob = item.data instanceof Blob ? item.data : new Blob([item.data], { type: mimeByFormat[format] || "application/octet-stream" });
+        artifacts.push({ path: `${format.toUpperCase()}/${folder}/${item.name}`, blob });
+      }
+      return [];
+    }
+    const record = buildDocumentRecord(document);
+    let content = "";
+    if (format === "json") content = JSON.stringify(record, null, 2);
+    else if (format === "jsonl") content = JSON.stringify(record);
+    else if (format === "yaml") {
+      const { stringify } = await import("yaml");
+      content = stringify(record);
+    } else throw new Error(`${format.toUpperCase()} export requires tabular input.`);
+    artifacts.push({ path: `${format.toUpperCase()}/${base}.${format}`, blob: new Blob([content], { type: mimeByFormat[format] }) });
+    return [];
+  }
+  throw new Error(`Unsupported output format: ${format}`);
+}
+
+async function downloadArtifacts(artifacts: OutputArtifact[]) {
+  if (!artifacts.length) return "";
+  if (artifacts.length === 1) {
+    const item = artifacts[0];
+    downloadBlob(item.blob, item.path.split("/").pop() || "converted-file");
+    return "One converted file was downloaded.";
+  }
+  const zip = new JSZip();
+  for (const item of artifacts) zip.file(item.path, item.blob);
+  const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
+  downloadBlob(blob, "fileworkspace-converted-files.zip");
+  return `${artifacts.length} output files were packaged into a ZIP archive.`;
+}
+
+const outputOptions: { value: OutputFormat; short: string; description: string }[] = [
+  { value: "pdf", short: "PDF", description: "Direct PDF download" },
+  { value: "md", short: "MD", description: "Structured Markdown" },
+  { value: "txt", short: "TXT", description: "Plain text" },
+  { value: "html", short: "HTML", description: "Standalone HTML" },
+  { value: "json", short: "JSON", description: "Structured records" },
+  { value: "jsonl", short: "JSONL", description: "One record per line" },
+  { value: "yaml", short: "YAML", description: "Structured YAML" },
+  { value: "csv", short: "CSV", description: "Comma-separated data" },
+  { value: "tsv", short: "TSV", description: "Tab-separated data" },
+  { value: "xlsx", short: "XLSX", description: "Excel workbook" },
+];
 
 export default function ConvertPage() {
   const [files, setFiles] = useState<File[]>([]);
-  const [format, setFormat] = useState<OutputFormat>("md");
+  const [markdownTableKeys, setMarkdownTableKeys] = useState<string[]>([]);
+  const [selectedOutputs, setSelectedOutputs] = useState<OutputFormat[]>(["md"]);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
   const [converted, setConverted] = useState<ConvertedDocument[]>([]);
+  const [activePreview, setActivePreview] = useState(0);
+  const [pendingArtifacts, setPendingArtifacts] = useState<OutputArtifact[]>([]);
+  const [detectHeadings, setDetectHeadings] = useState(true);
+  const [pageMarkers, setPageMarkers] = useState(true);
+  const [joinHyphenation, setJoinHyphenation] = useState(true);
+  const [ocrEnabled, setOcrEnabled] = useState(false);
+  const [ocrLang, setOcrLang] = useState("eng+deu");
+  const [dataHeaders, setDataHeaders] = useState(true);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const eligiblePdfCount = useMemo(() => files.filter(isEbook).length, [files]);
+  const availableFormats = useMemo(() => getAvailableOutputFormats(files.map((file) => file.name), files.filter((file) => markdownTableKeys.includes(fileKey(file))).map((file) => file.name)), [files, markdownTableKeys]);
   const totalSize = useMemo(() => files.reduce((total, file) => total + file.size, 0), [files]);
+  const isAllData = files.length > 0 && files.every((file) => isStructuredDataInput(file.name) || markdownTableKeys.includes(fileKey(file)));
+  const needsPdfGeneration = selectedOutputs.includes("pdf") && files.some((file) => getInputFormat(file.name, file.type) !== "pdf");
 
-  function addFiles(incoming: FileList | File[]) {
-    const supported = Array.from(incoming).filter((file) => ["epub", "mobi", "azw", "azw3", "docx", "odt"].includes(fileExtension(file.name)));
-    const rejected = Array.from(incoming).filter((file) => !["epub", "mobi", "azw", "azw3", "docx", "odt"].includes(fileExtension(file.name)));
+  useEffect(() => {
+    setSelectedOutputs((current) => {
+      const retained = current.filter((format) => availableFormats.includes(format));
+      return retained.length ? retained : ["md"];
+    });
+  }, [availableFormats]);
+
+  async function addFiles(incoming: FileList | File[]) {
+    const incomingFiles = Array.from(incoming);
+    const supported = incomingFiles.filter((file) => ["pdf", "epub", "mobi", "azw", "azw3", "docx", "odt", "md", "markdown", "txt", "html", "htm", "xlsx", "csv", "tsv", "json", "jsonl", "yaml", "yml"].includes(getInputFormat(file.name, file.type)));
+    const rejected = incomingFiles.filter((file) => !supported.includes(file));
+    const markdownTableKeysFound: string[] = [];
+    for (const file of supported.filter((item) => ["md", "markdown"].includes(getInputFormat(item.name, item.type)))) {
+      try {
+        if ((await readTables(file)).length) markdownTableKeysFound.push(fileKey(file));
+      } catch { /* Markdown without a parseable table remains a normal document. */ }
+    }
+    if (markdownTableKeysFound.length) setMarkdownTableKeys((current) => [...new Set([...current, ...markdownTableKeysFound])]);
     setFiles((current) => {
       const seen = new Set(current.map((file) => `${file.name}:${file.size}:${file.lastModified}`));
       return [...current, ...supported.filter((file) => !seen.has(`${file.name}:${file.size}:${file.lastModified}`))];
     });
-    if (rejected.length) setError(`Nicht unterstützte Dateien übersprungen: ${rejected.map((file) => file.name).join(", ")}. Unterstützt werden EPUB, MOBI, AZW, DOCX und ODT.`);
+    if (rejected.length) setError(`Unsupported files skipped: ${rejected.map((file) => file.name).join(", ")}. Supported: PDF, EPUB, MOBI, AZW, AZW3, DOCX, ODT, MD, TXT, HTML, XLSX, CSV, TSV, JSON, JSONL and YAML.`);
     else setError("");
     setMessage("");
     setConverted([]);
+    setActivePreview(0);
+    setPendingArtifacts([]);
     setWarnings([]);
   }
 
   function handleInput(event: ChangeEvent<HTMLInputElement>) {
-    if (event.target.files) addFiles(event.target.files);
+    if (event.target.files) void addFiles(event.target.files);
     event.target.value = "";
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragging(false);
-    addFiles(event.dataTransfer.files);
+    void addFiles(event.dataTransfer.files);
+  }
+
+  function toggleOutput(format: OutputFormat) {
+    if (!availableFormats.includes(format)) return;
+    setSelectedOutputs((current) => current.includes(format) ? current.filter((item) => item !== format) : [...current, format]);
+    setConverted([]);
+    setActivePreview(0);
+    setPendingArtifacts([]);
+    setMessage("");
   }
 
   async function handleConvert() {
     if (!files.length || busy) return;
-    if (format === "pdf" && eligiblePdfCount === 0) {
-      setError("PDF-Export ist für EPUB- und MOBI-Dateien verfügbar. Word- und ODT-Dokumente bitte als Markdown exportieren.");
+    const formats = selectedOutputs.filter((format) => availableFormats.includes(format));
+    if (!formats.length) {
+      setError("Choose at least one output format.");
       return;
-    }
-    const printWindow = format === "pdf" ? window.open("", "_blank") : null;
-    if (format === "pdf" && !printWindow) {
-      setError("Der Browser hat das neue Fenster blockiert. Erlaube Pop-ups für FileWorkspace und versuche es erneut.");
-      return;
-    }
-    if (printWindow) {
-      printWindow.document.write("<!doctype html><html><head><title>FileWorkspace – PDF wird vorbereitet</title></head><body style='font:14px system-ui;padding:40px;color:#333'>PDF wird vorbereitet …</body></html>");
-      printWindow.document.close();
     }
     setBusy(true);
     setError("");
     setMessage("");
     setWarnings([]);
     setConverted([]);
+    setActivePreview(0);
+    setPendingArtifacts([]);
     const results: ConvertedDocument[] = [];
     const failures: string[] = [];
-    const skipped: string[] = [];
+    const artifacts: OutputArtifact[] = [];
+    const pdfDocuments: ConvertedDocument[] = [];
+    const settings: ConverterSettings = { pageMarkers, detectHeadings, joinHyphenation, ocrEnabled, ocrLang, dataHeaders, markdownTableKeys };
+
     try {
-      for (const file of files) {
-        if (format === "pdf" && !isEbook(file)) {
-          skipped.push(`${file.name}: PDF-Export ist hier nicht verfügbar`);
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
+        const folder = uniqueFolderName(file, index);
+        const passthroughFormats = formats.filter((format) => sameFormatOutput(file.name, format));
+        const transformFormats = formats.filter((format) => !sameFormatOutput(file.name, format));
+        const passthrough: ConvertedDocument = {
+          title: safeBaseName(file.name).replace(/[-_]+/g, " "), sourceName: file.name, markdown: "", plainText: "", assets: [],
+          warnings: ["Copied unchanged; the input already uses the selected output format."], format: getInputFormat(file.name, file.type).toUpperCase()
+        };
+        for (const format of passthroughFormats) artifacts.push({ path: `${format.toUpperCase()}/${folder}/${file.name}`, blob: file });
+        if (!transformFormats.length) {
+          results.push(passthrough);
           continue;
         }
         try {
-          results.push(await convertFile(file));
+          const document = await convertFile(file, settings, (page, pageCount) => {
+            setMessage(`Reading ${file.name} · page ${page}/${pageCount}`);
+          });
+          results.push(document);
+          for (const format of transformFormats) {
+            const pdfDocs = await addArtifactsForFormat(file, document, format, folder, artifacts, dataHeaders);
+            if (pdfDocs.length) pdfDocuments.push(...pdfDocs);
+          }
         } catch (reason) {
-          failures.push(`${file.name}: ${reason instanceof Error ? reason.message : "Konvertierung fehlgeschlagen"}`);
+          failures.push(`${file.name}: ${reason instanceof Error ? reason.message : "Conversion failed."}`);
+          if (passthroughFormats.length) results.push(passthrough);
         }
       }
-      if (!results.length) throw new Error(failures.join("\n") || "Keine geeignete Datei zum Konvertieren gefunden.");
-      if (format === "md") {
-        const resultMessage = await downloadMarkdownBundle(results);
-        setMessage(resultMessage);
-      } else if (printWindow) {
-        const html = await buildPrintHtml(results);
-        printWindow.document.open();
-        printWindow.document.write(html);
-        printWindow.document.close();
-        await new Promise((resolve) => window.setTimeout(resolve, 350));
-        const images = Array.from(printWindow.document.images);
-        await Promise.all(images.map((image) => image.decode().catch(() => undefined)));
-        printWindow.focus();
-        printWindow.print();
-        setMessage("Druckdialog geöffnet. Wähle dort „Als PDF speichern“. Die Inhalte bleiben als Text markierbar.");
+
+      if (!results.length) throw new Error(failures.join("\n") || "No files could be converted.");
+
+      const pdfWarnings: string[] = [];
+      if (pdfDocuments.length) {
+        const pdf = await PDFDocument.create();
+        pdf.setCreator("FileWorkspace");
+        pdf.setTitle(pdfDocuments.length === 1 ? pdfDocuments[0].title : "FileWorkspace converted documents");
+        for (const document of pdfDocuments) {
+          const isTable = Boolean(document.tables?.length);
+          const body = isTable ? tablesToPlainText(document.tables || []) : document.markdown;
+          const content = `${isTable ? document.title : `# ${document.title}`}\n\nSource: ${document.sourceName} (${document.format})\n\n${body}`;
+          await appendTextPdf(pdf, content, !isTable, pdfWarnings, document.sourceName);
+        }
+        const bytes = await pdf.save();
+        const pdfBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        const pdfName = pdfDocuments.length === 1 ? `${safeBaseName(pdfDocuments[0].sourceName)}.pdf` : "fileworkspace-converted.pdf";
+        artifacts.push({ path: `PDF/${pdfName}`, blob: new Blob([pdfBuffer], { type: "application/pdf" }) });
       }
+      setPendingArtifacts(artifacts);
       setConverted(results);
-      setWarnings([...results.flatMap((document) => document.warnings.map((warning) => `${document.sourceName}: ${warning}`)), ...skipped, ...failures]);
+      setActivePreview(0);
+      const resultWarnings = results.flatMap((document) => document.warnings.map((warning) => `${document.sourceName}: ${warning}`));
+      if (failures.length) resultWarnings.push(...failures);
+      if (formats.includes("txt") && files.some((file) => ["md", "markdown", "docx", "odt", "epub", "mobi", "azw", "azw3", "html", "pdf"].includes(getInputFormat(file.name, file.type)))) {
+        resultWarnings.push("TXT output removes rich formatting, links, tables and heading styling. The text content is retained where extractable.");
+      }
+      if (formats.includes("md") && files.some((file) => getInputFormat(file.name, file.type) === "txt")) {
+        resultWarnings.push("TXT inputs have no semantic structure. No headings or lists were inferred; Markdown-sensitive characters were escaped.");
+      }
+      if (formats.includes("pdf") && pdfDocuments.length) {
+        resultWarnings.push("Generated PDF files are created locally and downloaded directly. Existing PDF inputs are copied unchanged.");
+        resultWarnings.push(...pdfWarnings);
+        resultWarnings.push("The direct PDF renderer preserves text and heading hierarchy. Complex page layouts, embedded images and advanced table styling may be simplified.");
+      }
+      if (formats.some((format) => ["csv", "tsv", "xlsx"].includes(format)) && isAllData) {
+        resultWarnings.push("Spreadsheet exports contain cell values. Styling, charts, macros, pivot tables and formulas are not reconstructed.");
+      }
+      setWarnings(resultWarnings);
+      const preparedCount = artifacts.length;
+      setMessage(`Prepared ${preparedCount} output file(s). Review the preview, then export your results.${failures.length ? ` ${failures.length} source file(s) failed.` : ""}`);
     } catch (reason) {
-      if (printWindow && !printWindow.closed) printWindow.close();
-      setError(reason instanceof Error ? reason.message : "Die Konvertierung ist fehlgeschlagen.");
+      setError(reason instanceof Error ? reason.message : "Conversion failed.");
     } finally {
       setBusy(false);
     }
   }
 
+  async function handleDownload() {
+    if (!pendingArtifacts.length) return;
+    const downloadMessage = await downloadArtifacts(pendingArtifacts);
+    setMessage(downloadMessage || "Export completed.");
+    setError("");
+  }
+
   function removeFile(index: number) {
-    setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index));
+    const next = files.filter((_, fileIndex) => fileIndex !== index);
+    setFiles(next);
+    setMarkdownTableKeys((current) => current.filter((key) => key !== fileKey(files[index])));
     setConverted([]);
+    setActivePreview(0);
+    setPendingArtifacts([]);
     setMessage("");
   }
 
   function clearFiles() {
     setFiles([]);
+    setMarkdownTableKeys([]);
+    setSelectedOutputs(["md"]);
     setConverted([]);
+    setActivePreview(0);
+    setPendingArtifacts([]);
     setWarnings([]);
     setMessage("");
     setError("");
   }
+
+  const conversionWarnings = useMemo(() => {
+    const notes: string[] = [];
+    if (selectedOutputs.includes("pdf") && files.some((file) => getInputFormat(file.name, file.type) !== "pdf")) notes.push("New PDFs are generated locally and downloaded directly. Existing PDFs are copied unchanged.");
+    if (selectedOutputs.includes("md") && files.some((file) => getInputFormat(file.name, file.type) === "txt")) notes.push("TXT has no heading hierarchy. Text is preserved, but no headings are invented.");
+    if (selectedOutputs.includes("txt")) notes.push("TXT removes rich formatting. Tables become tab-separated text; Markdown styling and links are reduced.");
+    if (selectedOutputs.includes("md") && files.some((file) => getInputFormat(file.name, file.type) === "pdf")) notes.push("PDF headings are reconstructed heuristically from text layout. Image-only pages require OCR.");
+    if (selectedOutputs.some((format) => ["csv", "tsv", "xlsx"].includes(format))) notes.push("Tabular exports preserve cell values, not the original workbook's visual formatting or advanced Excel features.");
+    if (selectedOutputs.includes("html")) notes.push("HTML output is a clean standalone document; original CSS and JavaScript are not retained.");
+    return notes;
+  }, [selectedOutputs, files]);
 
   return (
     <main data-route="convert" className="app-shell">
       <section className="page-workspace convert-workspace">
         <header className="topbar">
           <div>
-            <p className="eyebrow">FILEWORKSPACE / DOCUMENT CONVERTER</p>
-            <h1>Convert documents</h1>
-            <p>Turn ebooks into PDFs or Markdown, and office documents into structured Markdown.</p>
+            <p className="eyebrow">FILEWORKSPACE / UNIVERSAL CONVERTER</p>
+            <h1>Universal File Converter</h1>
+            <p>Convert PDFs, ebooks, office documents, text and structured data into the formats you need.</p>
           </div>
           <a className="back-link" href="/">All tools</a>
         </header>
@@ -1052,46 +1382,63 @@ export default function ConvertPage() {
           <div className="control-column">
             <section className="panel upload-panel">
               <div className="panel-heading compact-heading">
-                <div><h2>Add documents</h2><p>Drop files here or browse your device.</p></div>
-                <span className="status-chip">Local</span>
+                <div><h2>Add files</h2><p>Drop files here or browse your device.</p></div>
+                <span className="status-chip">Local · {files.length} selected</span>
               </div>
               <div className={`dropzone markdown-dropzone convert-dropzone ${dragging ? "is-dragging" : ""}`} onDragOver={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={handleDrop} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => { if (event.key === "Enter" || event.key === " ") inputRef.current?.click(); }}>
                 <span className="upload-symbol">＋</span>
-                <strong>Drop EPUB, MOBI, AZW3, DOCX or ODT files</strong>
+                <strong>Drop documents or data files here</strong>
                 <span>or <u>browse files</u></span>
-                <small>EPUB · MOBI · AZW · AZW3 · DOCX · ODT</small>
+                <small>PDF · EPUB · MOBI · DOCX · ODT · MD · TXT · HTML · XLSX · CSV · JSON · YAML</small>
               </div>
-              <input ref={inputRef} type="file" accept=".epub,.mobi,.azw,.azw3,.docx,.odt" multiple hidden onChange={handleInput} />
+              <input ref={inputRef} type="file" accept=".pdf,.epub,.mobi,.azw,.azw3,.docx,.odt,.md,.markdown,.txt,.html,.htm,.xlsx,.csv,.tsv,.json,.jsonl,.yaml,.yml" multiple hidden onChange={handleInput} />
               <div className="convert-format-note">
-                <strong>Supported conversions</strong>
-                <div><span>EPUB / MOBI / AZW</span><b>→</b><span>Markdown or PDF</span></div>
-                <div><span>Word DOCX / ODT</span><b>→</b><span>Markdown</span></div>
+                <strong>Automatic input detection</strong>
+                <div><span>Documents & ebooks</span><b>→</b><span>PDF / MD / TXT / HTML</span></div>
+                <div><span>Structured data & Markdown tables</span><b>→</b><span>CSV / TSV / XLSX / JSON / YAML</span></div>
               </div>
             </section>
 
             <section className="panel compact-panel">
-              <div className="panel-heading compact-heading"><div><h2>Output format</h2><p>Choose how to export the selected files.</p></div></div>
-              <div className="convert-output-options">
-                <button type="button" className={`convert-output-option ${format === "md" ? "active" : ""}`} onClick={() => setFormat("md")}>
-                  <span className="convert-output-icon">MD</span><span><strong>Markdown</strong><small>Structured text · images as assets</small></span><i>{format === "md" ? "●" : "○"}</i>
-                </button>
-                <button type="button" className={`convert-output-option ${format === "pdf" ? "active" : ""}`} onClick={() => setFormat("pdf")} disabled={files.length > 0 && eligiblePdfCount === 0}>
-                  <span className="convert-output-icon pdf">PDF</span><span><strong>PDF</strong><small>EPUB / MOBI · browser print dialog</small></span><i>{format === "pdf" ? "●" : "○"}</i>
-                </button>
+              <div className="panel-heading compact-heading"><div><h2>Output formats</h2><p>Select one or more formats. Multiple outputs are packaged as a ZIP.</p></div><span className="status-chip">{selectedOutputs.length} selected</span></div>
+              <div className="convert-output-grid">
+                {outputOptions.map((option) => {
+                  const available = availableFormats.includes(option.value);
+                  const active = selectedOutputs.includes(option.value);
+                  return (
+                    <button key={option.value} type="button" className={`convert-output-option ${active ? "active" : ""}`} onClick={() => toggleOutput(option.value)} disabled={!available || busy} aria-pressed={active} title={available ? option.description : "Available when all selected files are tabular data or Markdown tables."}>
+                      <span className={`convert-output-icon ${option.value}`}>{option.short}</span>
+                      <span><strong>{outputLabel(option.value)}</strong><small>{option.description}</small></span>
+                      <i>{active ? "✓" : "+"}</i>
+                    </button>
+                  );
+                })}
               </div>
-              {format === "pdf" && <p className="convert-hint">The browser print dialog opens. Choose “Save as PDF”. Text remains selectable.</p>}
-              <button type="button" className="primary-button convert-run-button" onClick={handleConvert} disabled={!files.length || busy || (format === "pdf" && eligiblePdfCount === 0)}>
-                {busy ? "Converting …" : format === "md" ? "Convert to Markdown" : "Create PDF"}<span aria-hidden="true">→</span>
+              {isAllData && <label className="option-row convert-data-header-option"><input type="checkbox" checked={dataHeaders} onChange={(event) => setDataHeaders(event.target.checked)} disabled={busy}/><span><strong>First row contains column headers</strong><small>Used for JSON/JSONL/YAML record mapping and Markdown table headers. CSV/TSV/XLSX retain every row.</small></span></label>}
+              {conversionWarnings.length > 0 && <div className="convert-format-warnings"><strong>Conversion notes</strong><ul>{conversionWarnings.map((note) => <li key={note}>{note}</li>)}</ul></div>}
+              <button type="button" className="primary-button convert-run-button" onClick={handleConvert} disabled={!files.length || busy || !selectedOutputs.length}>
+                {busy ? "Converting …" : `Convert ${files.length} file${files.length === 1 ? "" : "s"}`}<span aria-hidden="true">→</span>
               </button>
+              {needsPdfGeneration && <p className="convert-hint">Generated PDFs download directly. No print dialog is used. Existing PDFs are copied unchanged.</p>}
             </section>
-            {error && <div className="alert markdown-alert">{error}</div>}
-            {message && <div className="alert convert-success">{message}</div>}
+
+            {files.some((file) => getInputFormat(file.name, file.type) === "pdf") && <section className="panel compact-panel">
+              <div className="panel-heading compact-heading"><div><h2>PDF extraction options</h2><p>Used when converting PDFs to text-based formats.</p></div></div>
+              <label className="option-row"><input type="checkbox" checked={detectHeadings} onChange={(event) => setDetectHeadings(event.target.checked)} disabled={busy}/><span><strong>Detect headings</strong><small>Reconstruct heading levels from font size and layout.</small></span></label>
+              <label className="option-row"><input type="checkbox" checked={pageMarkers} onChange={(event) => setPageMarkers(event.target.checked)} disabled={busy}/><span><strong>Keep page references</strong><small>Add source-page markers for traceability.</small></span></label>
+              <label className="option-row"><input type="checkbox" checked={joinHyphenation} onChange={(event) => setJoinHyphenation(event.target.checked)} disabled={busy}/><span><strong>Join line-break hyphenation</strong><small>Rejoin words split by a line wrap.</small></span></label>
+              <label className="option-row"><input type="checkbox" checked={ocrEnabled} onChange={(event) => setOcrEnabled(event.target.checked)} disabled={busy}/><span><strong>OCR pages without a text layer</strong><small>Language models download on first use; OCR runs locally.</small></span></label>
+              {ocrEnabled && <label className="wb-field"><span>OCR language</span><select value={ocrLang} onChange={(event) => setOcrLang(event.target.value)} disabled={busy}><option value="eng+deu">English + German</option><option value="eng">English</option><option value="deu">German</option><option value="fra">French</option><option value="spa">Spanish</option></select></label>}
+            </section>}
+
+            {error && <div className="alert markdown-alert" role="alert">{error}</div>}
+            {message && <div className="alert convert-success" role="status">{message}</div>}
             {warnings.length > 0 && <section className="panel convert-warnings"><h2>Notes & warnings</h2><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></section>}
           </div>
 
           <section className="panel convert-file-panel">
             <div className="panel-heading order-heading">
-              <div><h2>Document queue</h2><p>{files.length ? `${files.length} file${files.length === 1 ? "" : "s"} · ${formatBytes(totalSize)}` : "Your selected documents will appear here."}</p></div>
+              <div><h2>Conversion queue</h2><p>{files.length ? `${files.length} file${files.length === 1 ? "" : "s"} · ${formatBytes(totalSize)}` : "Your selected files will appear here."}</p></div>
               <div className="order-toolbar">
                 <button type="button" className="ghost-button" onClick={() => inputRef.current?.click()} disabled={busy}>Add files</button>
                 <button type="button" className="ghost-button" onClick={clearFiles} disabled={!files.length || busy}>Clear all</button>
@@ -1101,24 +1448,29 @@ export default function ConvertPage() {
               <ul className="convert-file-list">
                 {files.map((file, index) => (
                   <li key={`${file.name}-${file.size}-${file.lastModified}`}>
-                    <span className={`convert-file-type ${fileExtension(file.name)}`}>{fileExtension(file.name).toUpperCase()}</span>
+                    <span className={`convert-file-type ${fileExtension(file.name)}`}>{getInputFormat(file.name, file.type).toUpperCase()}</span>
                     <span className="convert-file-meta"><strong>{file.name}</strong><small>{formatForFile(file)} · {formatBytes(file.size)}</small></span>
                     <button className="remove-file" type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(index)} disabled={busy}>×</button>
                   </li>
                 ))}
               </ul>
             ) : (
-              <div className="empty-state convert-empty-state"><span className="convert-empty-mark">⇧</span><strong>No documents added</strong><span>Add one or more EPUB, MOBI, Word or OpenDocument files to get started.</span><button type="button" className="ghost-button" onClick={() => inputRef.current?.click()}>Browse documents</button></div>
+              <div className="empty-state convert-empty-state"><span className="convert-empty-mark">⇧</span><strong>No files added</strong><span>Add PDFs, ebooks, Office documents, text or structured data to get started.</span><button type="button" className="ghost-button" onClick={() => inputRef.current?.click()}>Browse files</button></div>
             )}
             {converted.length > 0 && (
               <div className="convert-results">
-                <div className="convert-results-heading"><strong>Completed</strong><span>{converted.length} document{converted.length === 1 ? "" : "s"}</span></div>
-                {converted.map((document) => <div className="convert-result-row" key={document.sourceName}><span className="convert-result-check">✓</span><span><strong>{document.title}</strong><small>{document.format} · {document.assets.length} image asset{document.assets.length === 1 ? "" : "s"}</small></span></div>)}
+                <div className="convert-results-heading"><strong>Prepared</strong><span>{converted.length} document{converted.length === 1 ? "" : "s"}</span></div>
+                {converted.map((document, index) => <button type="button" className={`convert-result-row convert-result-select ${activePreview === index ? "active" : ""}`} key={`${document.sourceName}-${document.format}`} onClick={() => setActivePreview(index)}><span className="convert-result-check">✓</span><span><strong>{document.title}</strong><small>{document.format} · {document.markdown.length.toLocaleString()} Markdown characters · {document.warnings.length} note(s)</small></span></button>)}
+                <div className="convert-preview">
+                  <div className="convert-preview-heading"><strong>Content preview</strong><span>{converted[activePreview]?.sourceName}</span></div>
+                  {converted[activePreview]?.markdown ? <pre className="convert-preview-content"><code>{converted[activePreview].markdown.slice(0, 14000)}{converted[activePreview].markdown.length > 14000 ? "\n\n… preview truncated …" : ""}</code></pre> : <p className="convert-preview-empty">This file already uses the selected output format. The original file will be copied unchanged.</p>}
+                </div>
+                <button type="button" className="primary-button convert-run-button" onClick={handleDownload} disabled={!pendingArtifacts.length}>Download results <span aria-hidden="true">↓</span></button>
               </div>
             )}
+            <p className="convert-footnote">All processing runs locally in your browser. Generated PDFs download directly without opening a print dialog. Existing PDFs are copied unchanged. DRM-protected ebooks and unsupported legacy binary Office formats are not supported.</p>
           </section>
         </div>
-        <p className="convert-footnote">Everything is processed in your browser. Files are not uploaded to a server. Legacy .doc, DRM-protected ebooks and some newer MOBI/KF8 variants are not supported.</p>
       </section>
     </main>
   );

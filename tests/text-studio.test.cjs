@@ -1,0 +1,34 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');const path=require('node:path');const ts=require('typescript');
+const root=path.resolve(__dirname,'..');const file=path.join(root,'app/lib/text-studio.ts');
+const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,esModuleInterop:true}}).outputText;
+const m={exports:{}};new Function('require','exports','module',code)(n=>n==='./text-unicode-names.json'?require(path.join(root,'app/lib/text-unicode-names.json')):require(n),m.exports,m);
+const {analyze,transform,preset,categoryOf,decodeTextFile,encodeOperation}=m.exports;
+const samples={spaces:[11,12,133,0xa0,0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,0x2006,0x2007,0x2008,0x2009,0x200a,0x2028,0x2029,0x202f,0x205f,0x3000],invisible:[0xad,0x34f,0x17b4,0x17b5,0x180e,0x200b,0x200c,0x200d,0x2060,0x2061,0x2062,0x2063,0x2064,0x2065,0xfeff,0xfff9,0xfffa,0xfffb,0x1bca0,0x1d173],bidi:[0x61c,0x200e,0x200f,0x202a,0x202b,0x202c,0x202d,0x202e,0x2066,0x2067,0x2068,0x2069,0x206a,0x206f],variation:[0x180b,0x180c,0x180d,0x180f,0xfe00,0xfe0f,0xe0100,0xe01ef],tags:[0xe0000,0xe0001,0xe0020,0xe007e,0xe007f],fillers:[0x115f,0x1160,0x2800,0x3164,0xffa0,0x1d159],controls:[0,1,7,8,27,31,127,128,159],unusual:[0xe000,0xf0000,0xfffd,0xffff,0x10ffff,0xd800],compatibility:[0xfb00,0xfb01,0xff21,0x1d400],marks:[0x301,0x20dd]};
+for(const [cat,points] of Object.entries(samples))for(const cp of points){const char=String.fromCodePoint(cp);assert.equal(categoryOf(char),cat,`U+${cp.toString(16)} ${cat}`);assert.equal(transform('A'+char+'Z',{...preset('Inspect only'),actions:{[cat]:'remove'}}),'AZ');}
+const sample='A😀\u200b\r\nB\u00a0C\u{E0100}\u{E0061}';const scan=analyze(sample);assert.equal(scan.totalFindings,4);assert.deepEqual(scan.findings.find(f=>f.code==='U+200B').positions[0],{offset:3,character:3,line:1,column:3});assert.equal(scan.findings.find(f=>f.code==='U+00A0').positions[0].line,2);assert.equal(scan.findings.find(f=>f.code==='U+E0100').positions[0].column,4);
+assert.equal(transform('a  b\t\n c',preset('Spaces → underscores')),'a__b\t\n_c');const legit='Français 👩‍💻 ❤️ e\u0301 العربية';assert.equal(transform(legit,preset('Inspect only')),legit);assert.equal(transform(legit,preset('Clean copy')),legit);assert.equal(transform('a\u200bb\u00a0c',preset('Clean copy')),'ab c');assert.equal(transform('a\u202fb\u2028c',preset('RAG ready')),'a b\nc');assert.equal(transform('a\u200bb',{...preset('Aggressive invisible cleanup'),overrides:{'U+200B':'keep'}}),'a\u200bb');
+assert.equal(transform('раураl', {...preset('Inspect only'),actions:{confusable:'normalize'}}),'paypal');assert.equal(analyze('Ελληνικά русский').findings.filter(f=>f.category==='confusable').length,0);assert.equal(analyze('x\u200b'.repeat(120)).findings[0].positions.length,100);assert.equal(analyze('x\u200b'.repeat(120)).findings[0].count,120);
+assert.equal(transform('ﬁle',preset('PDF cleanup')),'file');assert.equal(transform('x  \r\ny\t',{...preset('Inspect only'),trimEnd:true}),'x\r\ny');assert.equal(transform('foo foo',{...preset('Inspect only'),find:'foo',replace:'bar'}),'bar bar');assert.throws(()=>transform('foo',{...preset('Inspect only'),find:'[',regex:true}));
+assert.equal(decodeTextFile(Uint8Array.from([0xef,0xbb,0xbf,65])),'\ufeffA');assert.equal(decodeTextFile(Uint8Array.from([0xff,0xfe,65,0])),'\ufeffA');assert.throws(()=>decodeTextFile(Uint8Array.from([255])));assert.equal(encodeOperation(encodeOperation('ä😀','base64-encode'),'base64-decode'),'ä😀');assert.equal(encodeOperation('&lt;&#x1f600;&amp;','html-decode'),'<😀&');
+console.log('PASS Text Studio: Unicode categories, supplementary-plane positions, legacy spaces mode, preservation defaults, per-code-point overrides, mixed-script subset, report caps, text transforms and encodings');
+const {highlightPage,highlightPageSize,categories}=m.exports;
+const allCats=Object.keys(categories);
+const highlighted='A\u200bB\u00a0C\u{E0100}D\u202eE';
+const hp=highlightPage(highlighted,allCats);
+assert.equal(hp.count,4);
+assert.equal(hp.runs.map(r=>r.text).join(''),highlighted);
+assert.deepEqual(hp.runs.filter(r=>r.category).map(r=>r.label),['[U+200B]','[U+00A0]','[U+E0100]','[U+202E]']);
+assert.equal(highlightPage(highlighted,['spaces']).count,1);
+assert.equal(highlightPage(highlighted,[]).count,0);
+assert.equal(highlightPage('x\u200b'.repeat(150),allCats).count,150);
+const across='a'.repeat(highlightPageSize-1)+'😀\u200b';
+const p0=highlightPage(across,allCats,0),p1=highlightPage(across,allCats,1);
+assert.equal(p0.end,highlightPageSize-1);assert.equal(p1.start,p0.end);
+assert.equal([...p0.runs,...p1.runs].map(r=>r.text).join(''),across);
+assert.equal(p1.count,1);
+assert.equal(highlightPage('pаypal',['confusable']).runs.find(r=>r.category).label,'а');
+assert.equal(highlightPage('aϲ',['compatibility']).count,0);
+console.log('PASS highlight filters, invisible labels, repeated occurrences, pagination, surrogate boundaries and mixed-script classification');
+
+assert.deepEqual(m.exports.highlightTotals("ϲ aϲ"),{compatibility:1,confusable:1});

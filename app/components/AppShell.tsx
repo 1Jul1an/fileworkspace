@@ -1,5 +1,6 @@
 "use client";
 
+import WorkspaceIcon from "./WorkspaceIcon";
 import { usePathname } from "next/navigation";
 import { workspaceRoute } from "../lib/routes";
 import { useEffect, useState } from "react";
@@ -45,22 +46,22 @@ function Icon({ name }: { name: IconName }) {
   }
 }
 
-const navigation: { href: string; label: string; icon: IconName }[] = [
-  { href: "/", label: "Overview", icon: "grid" },
-  { href: "/merge", label: "File Merger", icon: "files" },
-  { href: "/edit", label: "PDF Editor", icon: "file-edit" },
-  { href: "/markdown", label: "PDF to Markdown", icon: "file-text" },
-  { href: "/convert", label: "File Converter", icon: "file-code" },
-  { href: "/text-cleaner", label: "Text Cleaner", icon: "type" },
-  { href: "/metadata-cleaner", label: "Metadata Cleaner", icon: "shield-check" },
-  { href: "/renamer", label: "Batch File Renamer", icon: "type" },
-  { href: "/compare", label: "Document Compare", icon: "file-text" },
-  { href: "/data", label: "Data Converter", icon: "grid" },
-  { href: "/splitter", label: "File Splitter", icon: "files" },
-  { href: "/rag", label: "RAG Preprocessor", icon: "book-open" },
-  { href: "/ocr", label: "OCR Studio", icon: "file-text" },
-  { href: "/images", label: "Image Studio", icon: "file-edit" },
-  { href: "/inspector", label: "File Inspector", icon: "shield-check" }
+const navigation: { href: string; label: string }[] = [
+  { href: "/", label: "Overview" },
+  { href: "/merge", label: "File Merger" },
+  { href: "/edit", label: "PDF Editor" },
+  { href: "/convert", label: "Universal Converter" },
+  { href: "/text-cleaner", label: "Text Studio" },
+  { href: "/metadata-cleaner", label: "Metadata Cleaner" },
+  { href: "/renamer", label: "Batch File Renamer" },
+  { href: "/compare", label: "Document Compare" },
+  { href: "/data", label: "Data Converter" },
+  { href: "/splitter", label: "File Splitter" },
+  { href: "/rag", label: "RAG Preprocessor" },
+  { href: "/ocr", label: "OCR Studio" },
+  { href: "/images", label: "Image Studio" },
+  { href: "/inspector", label: "File Inspector" },
+  { href: "/gif", label: "GIF Studio" }
 ];
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -82,20 +83,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="app-frame" data-workspace-version="2.3.1">
+    <div className="app-frame" data-workspace-version="2.6.1">
       <aside className="app-sidebar">
         <a className="sidebar-brand" href="/" aria-label="FileWorkspace home">
-          <span className="brand-mark"><Icon name="files" /></span>
+          <span className="brand-mark"><WorkspaceIcon href="/" /></span>
           <span className="brand-copy"><strong>FILEWORKSPACE</strong><small>DOCUMENT TOOLS</small></span>
         </a>
 
         <div className="sidebar-section-label">WORKSPACE</div>
         <nav className="sidebar-nav" aria-label="Main navigation">
           {navigation.map((item) => {
-            const active = pathname === item.href;
+            const active = pathname === item.href || (pathname === "/markdown" && item.href === "/convert");
             return (
               <a key={item.href} href={item.href} className={`nav-link ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
-                <Icon name={item.icon} />
+                <WorkspaceIcon href={item.href} />
                 <span>{item.label}</span>
               </a>
             );
@@ -112,7 +113,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <span>{theme === "light" ? "Dark appearance" : "Light appearance"}</span>
           <kbd>{theme === "light" ? "D" : "L"}</kbd>
         </button>
-        <div className="sidebar-footer">FileWorkspace <span>·</span> v2.3.1</div>
+        <div className="sidebar-footer">FileWorkspace <span>·</span> v2.6.1</div>
       </aside>
 
       <div className="app-main">{children}</div>

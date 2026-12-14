@@ -11,7 +11,7 @@ const screens = {
   "/": OverviewScreen,
   "/merge": dynamic(() => import("../screens/MergeScreen")),
   "/edit": dynamic(() => import("../screens/EditScreen")),
-  "/markdown": dynamic(() => import("../screens/MarkdownScreen")),
+  "/markdown": dynamic(() => import("../screens/ConvertScreen")),
   "/convert": dynamic(() => import("../screens/ConvertScreen")),
   "/text-cleaner": dynamic(() => import("../screens/TextCleanerScreen")),
   "/metadata-cleaner": dynamic(() => import("../screens/MetadataCleanerScreen")),
@@ -23,6 +23,7 @@ const screens = {
   "/ocr": dynamic(() => import("../screens/OcrScreen")),
   "/images": dynamic(() => import("../screens/ImageScreen")),
   "/inspector": dynamic(() => import("../screens/InspectorScreen")),
+  "/gif": dynamic(() => import("../screens/GifScreen")), 
 } satisfies Record<WorkspaceRoute, React.ComponentType>;
 
 export default function WorkspaceRouter() {
