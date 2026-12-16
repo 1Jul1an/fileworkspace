@@ -23,7 +23,8 @@ const screens = {
   "/ocr": dynamic(() => import("../screens/OcrScreen")),
   "/images": dynamic(() => import("../screens/ImageScreen")),
   "/inspector": dynamic(() => import("../screens/InspectorScreen")),
-  "/gif": dynamic(() => import("../screens/GifScreen")), 
+  "/gif": dynamic(() => import("../screens/GifScreen")),
+  "/tokens": dynamic(() => import("../screens/TokenScreen")), 
 } satisfies Record<WorkspaceRoute, React.ComponentType>;
 
 export default function WorkspaceRouter() {

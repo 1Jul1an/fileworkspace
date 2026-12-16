@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const base = process.env.BASE_URL || 'http://localhost:3000';
-const routes = [['/', 'overview', '/'], ...['merge','edit','convert','text-cleaner','metadata-cleaner','renamer','compare','data','splitter','rag','ocr','images','inspector','gif'].map(x => ['/'+x,x,'/'+x]), ['/markdown','convert','/convert'], ['/', 'overview', '/']];
+const routes = [['/', 'overview', '/'], ...['merge','edit','convert','text-cleaner','metadata-cleaner','renamer','compare','data','splitter','rag','ocr','images','inspector','gif','tokens'].map(x => ['/'+x,x,'/'+x]), ['/markdown','convert','/convert'], ['/', 'overview', '/']];
 (async () => {
   for (const [path, name, activeHref] of routes) {
     const response = await fetch(new URL(path, base), { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(60000) });

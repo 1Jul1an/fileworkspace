@@ -780,6 +780,12 @@ async function convertEbookOrOfficeFile(file: File): Promise<ConvertedDocument> 
   throw new Error(`Dateiformat .${extension} wird nicht unterstützt.`);
 }
 
+// Reuse existing ebook/Office extraction for the standalone Token Counter.
+export async function extractOfficeTokenText(file: File): Promise<{text: string; warnings: string[]}> {
+  const result = await convertEbookOrOfficeFile(file);
+  return {text: markdownForPlainText(result.markdown), warnings: result.warnings};
+}
+
 function inlineMarkdownToHtml(source: string, assetUrls: Map<string, string>): string {
   const escaped: string[] = [];
   let value = escapeHtml(source).replace(/\\([\\`*_{}\[\]()#+.=!<>|~\-])/g, (_match, character: string) => `\u0000${escaped.push(character) - 1}\u0000`);

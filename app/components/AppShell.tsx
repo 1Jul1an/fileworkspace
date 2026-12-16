@@ -61,7 +61,8 @@ const navigation: { href: string; label: string }[] = [
   { href: "/ocr", label: "OCR Studio" },
   { href: "/images", label: "Image Studio" },
   { href: "/inspector", label: "File Inspector" },
-  { href: "/gif", label: "GIF Studio" }
+  { href: "/gif", label: "GIF Studio" },
+  { href: "/tokens", label: "Token Counter" }
 ];
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -83,7 +84,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="app-frame" data-workspace-version="2.6.1">
+    <div className="app-frame" data-workspace-version="2.7.1">
       <aside className="app-sidebar">
         <a className="sidebar-brand" href="/" aria-label="FileWorkspace home">
           <span className="brand-mark"><WorkspaceIcon href="/" /></span>
@@ -113,7 +114,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <span>{theme === "light" ? "Dark appearance" : "Light appearance"}</span>
           <kbd>{theme === "light" ? "D" : "L"}</kbd>
         </button>
-        <div className="sidebar-footer">FileWorkspace <span>·</span> v2.6.1</div>
+        <div className="sidebar-footer">FileWorkspace <span>·</span> v2.7.1</div>
       </aside>
 
       <div className="app-main">{children}</div>

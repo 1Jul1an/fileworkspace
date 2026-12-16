@@ -1,8 +1,38 @@
 # FileWorkspace
 
-**Version 2.6.1**
+**Version 2.7.1**
 
 A local-first document workspace built with Next.js. File processing runs in the browser; documents are not uploaded to a backend.
+
+## v2.7.1 – Large-document token counting and memory hardening
+
+This replaces the initial v2.7.1 hotfix without changing the version number. Removed the previous 4-million UTF-16-unit per-document and 16-million per-batch extracted-text limits, including pasted text. Each document is counted intact: no arbitrary text splitting, silent truncation, or fallback estimates for an exact tokenizer.
+
+- **Dedicated worker per analysis:** raw text decoding, ZIP decompression, character counting and all tokenizer calls run in a Web Worker. Tokenizers load lazily, one count at a time; model-load failures are reused within the job instead of retrying for every file. The worker and its in-memory model caches are terminated on completion, failure, cancellation or leaving the tool. There is no synchronous tokenizer fallback on the UI thread.
+- **Lazy ZIP processing:** open one archive at a time and inflate only the next supported entry, using JSZip's chunk stream. Validate declared ZIP sizes before expansion and charge actual inflated bytes before keeping a chunk. A completed entry is released before moving on; only count results, names and extraction notes remain. No nested ZIP expansion. Limits remain 32 MiB per file/entry, 128 MiB compressed input batch and 128 MiB cumulative expanded/direct content, and at most 200 entries. The actual input batch is now checked up front; malformed or oversized entries are reported. This does not constitute a complete ZIP-bomb defense (including internal Office archives).
+- **Cancellation:** `Cancel analysis` terminates the counting worker immediately, even during synchronous tokenization. Completed rows are preserved and totals marked partial. A fresh worker is created for the next run. Stale worker messages are discarded. `Clear text` releases the pasted input from the UI; selected files/text are otherwise deliberately retained for reruns.
+- **Document extraction compatibility:** PDF, EPUB/MOBI/AZW/AZW3/DOCX/ODT and XLSX still use the existing extraction functions on the main thread (PDF.js uses its own worker). Only the current file is extracted, and its resulting text is sent to the counting worker. PDF extraction checks cancellation at page boundaries and releases its PDF.js task in `finally`. Office/ebook/spreadsheet extraction may take time and cannot be forcibly interrupted with the existing DOM-dependent pipeline. On cancel, the counting worker stops immediately, but the job waits for active extraction to settle before allowing another run. Other tools are unchanged.
+- **Build:** `npm run build` now uses `next build --webpack` to match the existing default development bundler and avoid the reported Next.js 16.2 Web Worker production regression ([Next.js issue #94015](https://github.com/vercel/next.js/issues/94015), including a report on 16.2.4, the pinned version). No new dependencies. The optional Turbopack dev command is retained but its worker integration is not verified.
+
+Resource limits are guardrails, not a memory guarantee. A full-document count can still allocate substantial memory, particularly with several model tokenizers selected. The worker retains only tokenizers needed in that run, but their dictionaries and temporary tokenization arrays can be large. Browser garbage collection and OS memory release are not instantaneous or directly controllable. Complex document extraction and transferring large strings can still briefly occupy the main thread. If the browser runs out of memory, it may terminate the entire tab; this cannot always be caught in JavaScript. No proven memory leak is claimed or ruled out.
+
+**Verification:** `npm run test:tokens` runs the core tests and the isolated Node worker-thread regression. Tested full text over 4 million UTF-16 units, five files totaling over 16 million units, lazy real DEFLATE ZIP extraction, inflated-byte accounting, partial rows, cancellation, stale events and repeated worker creation/termination. The real worker-thread test uses mocked tokenizers and an adapted Node File/Blob message transport; all seven threads exited. This is not a browser heap benchmark. The npm registry was unreachable in the authoring environment and the local Chromium worker harness could not execute successfully, so the complete Next.js build, actual browser worker integration and real tokenizer memory profile remain unverified.
+
+After installing dependencies, run `npm run test:tokens:real`, `npm test`, `npm run build` and serve the exported `out/` directory. For a live browser memory regression, open `/tokens`, load a large text or ZIP, run a count repeatedly with the same selected tokenizers, cancel while counting and navigate away during a run. In Chrome DevTools, verify that the UI remains responsive during counting, the worker targets disappear after each run, partial totals are labeled, and the post-GC retained heap does not grow monotonically across repeated runs. Clear selected files/text when comparing the idle baseline. Test PDF/Office extraction separately. Browser task-manager RSS alone is not proof of a leak.
+
+## v2.7.0 – Token Counter and shared buttons
+
+The standalone **Token Counter** (`/tokens`) counts pasted text or a collection of files. Select one or more tokenizers, then click Count tokens. Each document is counted independently; the table and total cards compare the counts for identical extracted text. Failed or unsupported files and unavailable tokenizers appear explicitly instead of being counted as zero. Partial totals are labeled. This does not change RAG chunking or add tokenization to any other tool.
+
+- OpenAI `o200k_base` and `cl100k_base`: local text counts using [gpt-tokenizer](https://github.com/niieani/gpt-tokenizer), pinned to 3.4.0 (MIT).
+- Llama 3.1 8B Instruct, Qwen3 0.6B and Mistral 7B Instruct v0.3: [Tokenizers.js](https://github.com/huggingface/tokenizers.js), pinned to `@huggingface/tokenizers@0.2.0` (Apache-2.0). Their public `tokenizer.json` and `tokenizer_config.json` are downloaded from the indicated Hugging Face model repositories on first use and cached in the worker for the current analysis. Model repositories use their own licenses and may change revisions or availability; counts reflect the loaded files and JS implementation, not a guarantee of matching every API or tokenizer runtime. Internet access is needed for those downloads. Source documents and pasted text are never sent to these repositories. No model weights or API key are needed.
+- Generic estimate: ceil(Unicode code points / 4). This is only a rough proxy, including for Claude and Gemini; it is **not** a model-specific count. No fabricated provider-specific ratios.
+
+TXT, Markdown, JSON/JSONL, CSV/TSV, YAML, HTML/XML and LOG count decoded source text (including markup and whitespace; BOM decoding and encoding fallback follow the shared text reader). PDF counts extracted text with no synthetic page markers; missing text pages are reported, and image-only PDFs must be OCRed separately. EPUB/MOBI/AZW/AZW3/DOCX/ODT reuse the existing document extraction; unsupported compression or DRM still fails explicitly. XLSX counts serialized worksheet values. Neither images nor layout nor chat/API wrapper tokens are counted. The same document can therefore have a different count after conversion or when sent via a provider's own file ingestion. Batch ZIP imports expand supported direct entries and report unsupported files; nested archives and ZIP64 are not expanded. Limits: 200 entries per batch, 32 MiB per file, 128 MiB of input/expanded data. There is no separate extracted-text length limit as of v2.7.1. These are resource guardrails, not a guarantee against malicious archives or browser memory exhaustion. As of v2.7.1 tokenization runs in a dedicated worker; complex document extraction still uses the main thread.
+
+All 15 tools share the global primary, secondary and ghost button styling, including the previously unstyled secondary controls in the RAG Preprocessor and other workbenches. Shared file removal buttons now have compact, theme-aware destructive hover states. Existing specialized tool controls and all processing logic remain intact. The new transparent icon includes light/dark PNG and SVG assets. The sidebar, route dispatcher, landing page, and regression tests include `/tokens`.
+
+Run `npm run test:tokens` for the counter logic and mocked adapter tests, and `npm run test:tokens:real` after installing dependencies to check real OpenAI counts. The production build and live Hugging Face adapter tests were not run in the authoring environment because npm registry DNS resolution failed.
 
 ## v2.6.1 – GIF Studio layout update
 
@@ -98,6 +128,7 @@ The former PDF-to-Markdown and File Converter workflows now share one Universal 
 - **File Inspector** (`/inspector`): file signature detection, size, metadata, MD5/SHA-256/SHA-512 checksums, duplicate grouping and JSON reports.
 
 - **GIF Studio** (`/gif`): crop, resize, optimize, edit frames, target-size compression, GIF creation and frame ZIP export.
+- **Token Counter** (`/tokens`): count tokens per file or pasted text, compare selected tokenizers, and sum batches including ZIP entries.
 
 ## New tools in v2.3
 
@@ -250,7 +281,7 @@ npm install
 npm run dev:diagnostic
 ```
 
-Open `http://localhost:3210/`. The sidebar should report v2.6.1. In a separate terminal run `$env:BASE_URL = "http://localhost:3210"` (PowerShell) and `npm run test:routes`. `npm run test:dispatcher` checks screen selection and entry wiring without starting Next.js. The original cause of the wrong screen has not been reproduced; this change removes the route-specific screen selection as a possible source of mismatch. A live Next.js/browser test is still required.
+Open `http://localhost:3210/`. The sidebar should report v2.7.1. In a separate terminal run `$env:BASE_URL = "http://localhost:3210"` (PowerShell) and `npm run test:routes`. `npm run test:dispatcher` checks screen selection and entry wiring without starting Next.js. The original cause of the wrong screen has not been reproduced; this change removes the route-specific screen selection as a possible source of mismatch. A live Next.js/browser test is still required.
 
 ### Check routing
 

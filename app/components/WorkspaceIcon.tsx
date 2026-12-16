@@ -14,6 +14,7 @@ const iconByRoute: Record<string, string> = {
   "/data": "data",
   "/images": "images",
   "/gif": "gif",
+  "/tokens": "tokens",
   "/markdown": "convert",
 };
 

@@ -14,7 +14,8 @@ const tools = [
   { href: "/ocr", number: "11", name: "OCR Studio", description: "Recognize text in images and scanned documents.", formats: "PDF · IMAGE → TEXT", action: "Open tool" },
   { href: "/images", number: "12", name: "Image Studio", description: "Resize, compress, convert and extract images.", formats: "PNG · JPEG · WEBP · PDF", action: "Open tool" },
   { href: "/inspector", number: "13", name: "File Inspector", description: "Inspect metadata, file signatures and hashes.", formats: "ANY FILE", action: "Open tool" },
-  { href: "/gif", number: "14", name: "GIF Studio", description: "Optimize, crop, resize, create and edit animated GIFs frame by frame.", formats: "GIF · PNG · JPEG · WEBP", action: "Edit GIFs" }
+  { href: "/gif", number: "14", name: "GIF Studio", description: "Optimize, crop, resize, create and edit animated GIFs frame by frame.", formats: "GIF · PNG · JPEG · WEBP", action: "Edit GIFs" },
+  { href: "/tokens", number: "15", name: "Token Counter", description: "Count and compare tokens across text, documents and ZIP collections.", formats: "PDF · MD · TXT · DOCX · EPUB · ZIP", action: "Count tokens" }
 ];
 
 export default function OverviewPage() {
@@ -63,7 +64,7 @@ export default function OverviewPage() {
         <section className="landing-tools-section">
           <div className="landing-section-heading">
             <div><p className="eyebrow">YOUR WORKSPACE</p><h2>Choose a tool</h2></div>
-            <span>14 WORKFLOWS</span>
+            <span>15 WORKFLOWS</span>
           </div>
           <div className="landing-tool-grid">
             {tools.map((tool) => (

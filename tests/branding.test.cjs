@@ -7,8 +7,8 @@ const shell = read('app/components/AppShell.tsx');
 const overview = read('app/screens/OverviewScreen.tsx');
 const icons = read('app/components/WorkspaceIcon.tsx');
 const expected = [...shell.matchAll(/\{ href: "([^"]+)", label:/g)].map(m=>m[1]);
-assert.equal(expected.length,15);
-assert.equal(new Set(expected).size,15);
+assert.equal(expected.length,16);
+assert.equal(new Set(expected).size,16);
 for (const route of expected) {
   const name = route === '/' ? 'overview' : route.slice(1);
   assert.ok(icons.includes(`"${route}": "${name}"`));
@@ -27,7 +27,7 @@ for(const f of ['favicon-light.png','favicon-dark.png','apple-touch-light.png'])
   assert.ok(fs.existsSync(path.join(root,'public','branding',f)));
   assert.ok(read('app/layout.tsx').includes(f));
 }
-console.log('PASS branding: 15 route icons with both alpha variants, overview/sidebar wiring and favicon paths');
+console.log('PASS branding: 16 route icons with both alpha variants, overview/sidebar wiring and favicon paths');
 
 const header = overview.slice(overview.indexOf('<header'), overview.indexOf('</header>'));
 assert.ok(header.includes('href="https://github.com/1Jul1an/pdfeditor"'));
